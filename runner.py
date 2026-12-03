@@ -13,6 +13,15 @@ LOG_CAP = 50_000_000
 PRESET_KEYS = ("v", "i", "ovp", "ocp_on", "ocp_delay")
 
 
+def ovp_for(cap, lo, hi):
+    """An over-voltage limit just above a voltage cap, inside the supply's range."""
+    return min(hi, max(lo, math.ceil(round((cap + max(0.2, cap * 0.05)) * 100, 6)) / 100))
+
+
+def new_stats():
+    return [{"ah": 0.0, "wh": 0.0, "v": None, "i": None, "w": None} for _ in range(3)]
+
+
 class Sampler(threading.Thread):
     def __init__(self, supply, log_dir, period=1.0):
         super().__init__(daemon=True)
@@ -23,6 +32,9 @@ class Sampler(threading.Thread):
         self.log_lock = threading.Lock()
         self.log_file = self.log_path = None
         self.log_error = ""
+        self.stats, self.stats_since = new_stats(), time.time()
+        self.events, self.event_id = deque(maxlen=200), 0
+        self.prev = None  # previous good sample: (time, state)
 
     def run(self):
         while True:
@@ -47,17 +59,55 @@ class Sampler(threading.Thread):
             if self.error and self.latest:
                 print(f"{datetime.now():%H:%M:%S} supply responding again", flush=True)
             now = time.time()
+            self._track(now, s)
             self.latest, self.at, self.error = s, time.monotonic(), ""
             self.history.append([round(now, 2)] + [c["meas_v"] for c in s["channels"]]
                                 + [c["meas_i"] for c in s["channels"]])
             self._log(now, s)
+
+    def _event(self, t, ch, kind, text):
+        self.event_id += 1
+        self.events.append({"id": self.event_id, "t": round(t, 2), "ch": ch, "kind": kind, "text": text})
+
+    def _track(self, now, s):
+        """Energy and min/max while outputs are on, and events on state changes."""
+        prev_t, prev = self.prev or (None, None)
+        for c in s["channels"]:
+            n, st = c["ch"] - 1, self.stats[c["ch"] - 1]
+            w = c["meas_v"] * c["meas_i"]
+            if c["on"]:
+                for k, x in (("v", c["meas_v"]), ("i", c["meas_i"]), ("w", w)):
+                    st[k] = [x, x] if st[k] is None else [min(st[k][0], x), max(st[k][1], x)]
+                if prev and prev["channels"][n]["on"] and now - prev_t <= 5:  # skip gaps
+                    p = prev["channels"][n]
+                    hours = (now - prev_t) / 3600
+                    st["ah"] += (c["meas_i"] + p["meas_i"]) / 2 * hours
+                    st["wh"] += (w + p["meas_v"] * p["meas_i"]) / 2 * hours
+            if prev:
+                p = prev["channels"][n]
+                for k, name in (("ovp_trip", "over-voltage"), ("ocp_trip", "over-current")):
+                    if c[k] and not p[k]:
+                        self._event(now, c["ch"], "trip", f"Output {c['ch']} tripped: {name} protection")
+                if c["on"] and c["mode"] == 1 and (p["mode"] != 1 or not p["on"]):
+                    self._event(now, c["ch"], "cc", f"Output {c['ch']} is at its current limit (CC)")
+                if c["on"] and c["mode"] == 2 and p["on"] and p["mode"] == 1:
+                    self._event(now, c["ch"], "info", f"Output {c['ch']} is back in CV")
+                if c["mode"] == 3 and p["mode"] != 3:
+                    self._event(now, c["ch"], "trip", f"Output {c['ch']} reports a hardware fault")
+        self.prev = (now, s)
+
+    def reset_stats(self):
+        with self.lock:
+            self.stats, self.stats_since = new_stats(), time.time()
+            return {"since": self.stats_since}
 
     def view(self):
         if self.error:
             raise OSError(self.error)
         if time.monotonic() - self.at > 8:
             raise OSError("the last reading is too old")
-        return {**self.latest, "log": {"file": self.log_path and self.log_path.name, "error": self.log_error}}
+        return {**self.latest, "stats": self.stats, "stats_since": self.stats_since,
+                "events": list(self.events)[-30:], "log": {"file": self.log_path and self.log_path.name, "error": self.log_error}}
 
     def since(self, t):
         return [r for r in list(self.history) if r[0] > t]
@@ -104,7 +154,9 @@ class Sampler(threading.Thread):
                     self.log_file = self.log_path = None
 
 
-class Presets:
+class Store:
+    """Named items in one JSON file; names are keys, never file names."""
+
     def __init__(self, path):
         self.path = path
         self.lock = threading.Lock()
@@ -115,20 +167,17 @@ class Presets:
             raise Refused("A preset name is 1 to 40 printable characters")
         return name.strip()
 
-    def save(self, name, state, overwrite):
+    def save(self, name, value, overwrite):
         name = self._name(name)
         with self.lock:
             if name in self.data and overwrite is not True:
-                raise Refused(f"A preset called {name} already exists")
+                raise Refused(f"{name} already exists")
             if name not in self.data and len(self.data) >= 50:
-                raise Refused("50 presets is the maximum")
-            cfg = {str(c["ch"]): {"v": c["set_v"], "i": c["set_i"], "ovp": c["ovp"],
-                                  "ocp_on": c["ocp_on"], "ocp_delay": c["ocp_delay"]}
-                   for c in state["channels"]}
-            data = {**self.data, name: cfg}
+                raise Refused("50 is the maximum")
+            data = {**self.data, name: value}
             write_json(self.path, data)
             self.data = data
-            return {"presets": data}
+            return {"items": data}
 
     def delete(self, name):
         with self.lock:
@@ -137,13 +186,42 @@ class Presets:
             data = {k: v for k, v in self.data.items() if k != name.strip()}
             write_json(self.path, data)
             self.data = data
-            return {"presets": data}
+            return {"items": data}
 
     def get(self, name):
-        cfg = self.data.get(self._name(name))
-        if cfg is None:
-            raise Refused("No such preset")
-        return {int(c): clean({k: v for k, v in w.items() if k in PRESET_KEYS}) for c, w in cfg.items()}
+        item = self.data.get(self._name(name))
+        if item is None:
+            raise Refused("No such item")
+        return item
+
+
+def preset_of(state):
+    return {str(c["ch"]): {"v": c["set_v"], "i": c["set_i"], "ovp": c["ovp"],
+                           "ocp_on": c["ocp_on"], "ocp_delay": c["ocp_delay"]} for c in state["channels"]}
+
+
+def preset_changes(cfg):
+    return {int(c): clean({k: v for k, v in w.items() if k in PRESET_KEYS}) for c, w in cfg.items()}
+
+
+def parse_steps(steps):
+    """Check a sequence's shape; ranges and limits are checked when it runs."""
+    if type(steps) is not list or not 1 <= len(steps) <= 50:
+        raise Refused("a sequence has 1 to 50 steps")
+    plan = []
+    for s in steps:
+        if type(s) is not dict:
+            raise Refused("bad step")
+        ch = channel(s.get("ch"))
+        want = {k: s[k] for k in ("v", "i") if s.get(k) is not None}
+        want = clean(want) if want else {}
+        on, wait = s.get("on"), number(s.get("wait", 0))
+        if on is not None and type(on) is not bool:
+            raise Refused("on must be true, false or empty")
+        if not 0 <= wait <= 3600:
+            raise Refused("a step waits 0 to 3600 seconds")
+        plan.append((ch, want, on, wait))
+    return plan
 
 
 class Stopped(Exception):
@@ -252,24 +330,10 @@ class Runner:
     def _sequence(self, spec, live, check, job):
         if not live:
             raise Refused("Confirm that this sequence may change live outputs")
-        steps = spec.get("steps")
-        if type(steps) is not list or not 1 <= len(steps) <= 50:
-            raise Refused("a sequence has 1 to 50 steps")
-        plan = []
-        for s in steps:
-            if type(s) is not dict:
-                raise Refused("bad step")
-            ch = channel(s.get("ch"))
-            want = {k: s[k] for k in ("v", "i") if s.get(k) is not None}
-            want = clean(want) if want else {}
-            on, wait = s.get("on"), number(s.get("wait", 0))
-            if on is not None and type(on) is not bool:
-                raise Refused("on must be true, false or empty")
-            if not 0 <= wait <= 3600:
-                raise Refused("a step waits 0 to 3600 seconds")
+        plan = parse_steps(spec.get("steps"))
+        for ch, want, _, _ in plan:
             if want:
                 self.supply.apply({ch: want}, True, dry=True)
-            plan.append((ch, want, on, wait))
 
         def work():
             for n, (ch, want, on, wait) in enumerate(plan, 1):

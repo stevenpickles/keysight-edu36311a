@@ -226,17 +226,18 @@ class Supply:
             if self.slow is None or time.monotonic() - self.slow_at > 5:
                 slow = get(SLOW)
                 slow["beep"] = self._flag("SYST:BEEP:STAT?")
+                slow["panel"] = self._query("SYST:COMM:RLST?")
                 self.slow, self.slow_at = slow, time.monotonic()
             data = {**get(FAST), **self.slow}
             mode = [int(float(self._query(f"STAT:QUES:INST:ISUM{c}:COND?"))) for c in CHS]
             track = self._flag("OUTP:TRAC?")
-            keys = [k for k in data if k != "beep"]
+            keys = [k for k in data if k not in ("beep", "panel")]
             channels = [
                 {"ch": c, "mode": mode[c - 1],
                  **{k: bool(data[k][c - 1]) if k in FLAGS else data[k][c - 1] for k in keys}}
                 for c in CHS
             ]
-            return {"idn": self.idn, "track": track, "beep": data["beep"], "channels": channels,
+            return {"idn": self.idn, "track": track, "beep": data["beep"], "panel": data["panel"], "channels": channels,
                     "ranges": self.ranges, "limits": self.limits.data}
         return self._locked(read)
 
@@ -375,6 +376,21 @@ class Supply:
             check()
             self._command(f"SYST:BEEP:STAT {int(on)}")
             return {"beep": on}
+        return self._write_op(run)
+
+    def set_panel(self, mode):
+        """LOC: front panel works; REM: keys off except Lock/Unlock; RWL: all keys off."""
+        if mode not in ("LOC", "REM", "RWL"):
+            raise Refused("mode must be LOC, REM or RWL")
+
+        def run(check):
+            check()
+            # Not SYST:LOC: over LAN the supply goes straight back to remote after it.
+            self._command(f"SYST:COMM:RLST {mode}")
+            got = self._query("SYST:COMM:RLST?")
+            if got != mode:
+                raise Refused(f"Front panel is {got}, not {mode}")
+            return {"panel": got}
         return self._write_op(run)
 
     # -- all off ------------------------------------------------------------

@@ -1,6 +1,7 @@
 import json, socketserver, tempfile, threading, time, unittest
 from pathlib import Path
-from runner import Presets, Runner, Sampler
+from runner import Runner, Sampler, Store, ovp_for, preset_changes, preset_of
+from server import App
 from supply import Limits, Refused, Supply
 
 
@@ -16,6 +17,8 @@ class Fake(socketserver.ThreadingTCPServer):
         self.ovp, self.track = [6.6, 33.0, 33.0], 0
         self.ocp, self.ocpd, self.rise, self.trip, self.beep = [0]*3, [.05]*3, [0.0]*3, [0]*3, 1
         self.restore_on_clear = False
+        self.panel = "REM"
+        self.modes = [None] * 3  # force an ISUM condition value
         self.writes, self.errors = [], []
         self.drop_on = None      # close the connection when this command arrives
         self.gate = None         # hold a matching query until released
@@ -44,7 +47,8 @@ class Fake(socketserver.ThreadingTCPServer):
                  "OUTP:DEL:RISE? (@1:3)": lambda: fmt(self.rise),
                  "VOLT:PROT:TRIP? (@1:3)": lambda: ",".join(map(str, self.trip)),
                  "SYST:BEEP:STAT?": lambda: str(self.beep),
-                 **{f"STAT:QUES:INST:ISUM{c}:COND?": (lambda c=c: "+2" if self.on[c - 1] else "+0") for c in (1, 2, 3)},
+                 "SYST:COMM:RLST?": lambda: self.panel,
+                 **{f"STAT:QUES:INST:ISUM{c}:COND?": (lambda c=c: f"+{self.modes[c - 1]}" if self.modes[c - 1] is not None else "+2" if self.on[c - 1] else "+0") for c in (1, 2, 3)},
                  "OUTP:TRAC?": lambda: str(self.track),
                  "SYST:ERR?": lambda: self.errors.pop(0) if self.errors else '+0,"No error"'}
         if cmd in table:
@@ -57,6 +61,8 @@ class Fake(socketserver.ThreadingTCPServer):
             self.track = int(rest)
             if self.track: self.v[2] = self.v[1]
             return None
+        if head == "SYST:COMM:RLST":
+            self.panel = rest; return None
         if head == "SYST:BEEP:STAT":
             self.beep = int(rest); return None
         if head == "OUTP:PROT:CLE":
@@ -291,17 +297,17 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.fake.on, [0, 0, 0])
 
     def test_presets_validate_all_before_writing(self):
-        p = Presets(Path(self.dir.name) / "presets.json")
-        p.save("bench", self.s.state(), False)
+        p = Store(Path(self.dir.name) / "presets.json")
+        p.save("bench", preset_of(self.s.state()), False)
         with self.assertRaisesRegex(Refused, "exists"):
-            p.save("bench", self.s.state(), False)
+            p.save("bench", preset_of(self.s.state()), False)
         self.put(1, v=1); self.put(2, v=2)
         self.lim.set(3, 1.0, None); self.fake.writes.clear()
         with self.assertRaisesRegex(Refused, "Output 3"):
-            self.s.apply(p.get("bench"))
+            self.s.apply(preset_changes(p.get("bench")))
         self.assertEqual(self.fake.writes, [])
         self.lim.set(3, None, None)
-        self.s.apply(Presets(p.path).get("bench"))
+        self.s.apply(preset_changes(Store(p.path).get("bench")))
         self.assertEqual(self.fake.v, [5.05, 24.0, 24.0])
 
     def test_sampler_and_log(self):
@@ -313,6 +319,52 @@ class Tests(unittest.TestCase):
         self.s.addr = ("127.0.0.1", 1); self.s._close(); s.sample()
         with self.assertRaises(OSError):
             s.view()
+
+    def test_panel(self):
+        self.assertEqual(self.s.state()["panel"], "REM")
+        self.assertEqual(self.s.set_panel("LOC"), {"panel": "LOC"})
+        self.assertEqual(self.s.state()["panel"], "LOC")
+        with self.assertRaises(Refused):
+            self.s.set_panel("XYZ")
+
+    def test_stats_and_events(self):
+        s = Sampler(self.s, Path(self.dir.name) / "logs")
+        s.sample()
+        self.fake.on[0] = 1
+        orig = self.fake.reply
+        self.fake.reply = lambda c: "1.0,0,0" if c == "MEAS:CURR? (@1:3)" else orig(c)
+        s.sample(); time.sleep(.5); s.sample()
+        st = s.view()["stats"][0]
+        self.assertAlmostEqual(st["ah"], 1.0 * .5 / 3600, delta=2e-5)
+        self.assertAlmostEqual(st["wh"], 5.05 * .5 / 3600, delta=1e-4)
+        self.assertEqual(st["i"], [1.0, 1.0])
+        self.assertIsNone(s.view()["stats"][1]["v"])
+        self.fake.trip[1] = 1; s.sample()
+        self.assertEqual([e["kind"] for e in s.view()["events"]], ["trip"])
+        s.reset_stats()
+        self.assertEqual(s.view()["stats"][0]["ah"], 0)
+
+    def test_limit_with_ovp(self):
+        app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name))
+        app.supply.state()
+        self.assertEqual(ovp_for(5.0, .5, 6.6), 5.25)
+        self.assertEqual(ovp_for(6.5, .5, 6.6), 6.6)
+        self.assertEqual(ovp_for(1.0, 1.5, 33), 1.5)
+        app.set_limits({"ch": 1, "v": 5.1, "i": None, "ovp": True})
+        self.assertEqual(app.supply.limits.data["1"]["v"], 5.1)
+        self.assertAlmostEqual(self.fake.ovp[0], 5.36)
+        with self.assertRaisesRegex(Refused, "OVP|over-voltage"):
+            app.set_limits({"ch": 1, "v": 3.0, "i": None, "ovp": True})  # 5.05 V set is above 3.2 V
+        self.assertEqual(app.supply.limits.data["1"]["v"], 3.0)
+
+    def test_saved_sequence(self):
+        app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name))
+        app.save_sequence({"name": "boot", "end": "off", "steps": [{"ch": 1, "v": 1.0, "on": True, "wait": 0}]})
+        self.assertEqual(app.sequences.get("boot")["end"], "off")
+        for bad in ({"name": "x", "end": "off", "steps": []}, {"name": "", "end": "off", "steps": [{"ch": 1}]},
+                    {"name": "y", "end": "later", "steps": [{"ch": 1}]}):
+            with self.assertRaises(Refused):
+                app.save_sequence(bad)
 
 
 if __name__ == "__main__":

@@ -64,17 +64,26 @@
   .tip { position: absolute; top: 30px; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px;
     font-size: 12px; pointer-events: none; display: none; white-space: nowrap; } .tip b { font-weight: 700; }
   table { border-collapse: collapse; font-size: 12px; } th, td { padding: 2px 12px 2px 0; text-align: right; }
+  #alert { position: sticky; top: 76px; z-index: 1; display: flex; gap: 12px; align-items: center; justify-content: space-between;
+    background: #b3261e; color: #fff; font-weight: 700; padding: 8px 12px; border-radius: 8px; margin: 8px 0; }
+  #alert button { width: auto; margin: 0; background: #000; }
+  #events { list-style: none; padding: 0; margin: 8px 0 0; font-size: 13px; } #events li { padding: 2px 0; }
+  #events .trip { color: var(--bad); } #events .cc { color: #ffd500; } #events time { color: var(--dim); margin-right: 10px; }
+  .panel p { color: var(--dim); font-size: 13px; } .panel .note { margin: 6px 0 0; }
 </style>
 </head>
 <body>
 <header><div><h1>EDU36311A power supply</h1><div id="idn">Connecting…</div></div><button id="alloff">ALL OFF</button></header>
+<div id="alert" role="alert" hidden><span id="alerttext"></span><button id="alertok">Dismiss</button></div>
 <p id="msg" role="status"></p>
 <div id="job" hidden><span id="jobtext"></span> <button id="jobstop" style="width:auto">Stop</button>
   <small id="jobwarn">If this PC or server stops mid-run, outputs stay on at their last values.</small></div>
 <main id="channels"></main>
 <details class="panel" open><summary>Charts and logging</summary>
   <div class="tools"><label>Time range<select id="span"><option value="60">1 minute</option><option value="300">5 minutes</option><option value="600" selected>10 minutes</option><option value="1800">30 minutes</option></select></label>
-    <button id="log">Start CSV log</button><span id="logname"></span></div>
+    <button id="log">Start CSV log</button><span id="logname"></span>
+    <button id="reset">Reset totals</button><span id="since"></span></div>
+  <p class="note">Energy and the ranges on each output count only while it is on.</p>
   <div id="charts"><div class="chart" id="cv"></div><div class="chart" id="ci"></div></div>
   <details><summary>Show recent readings as a table</summary><div id="table"></div></details></details>
 <details class="panel"><summary>Presets</summary><div class="tools">
@@ -86,11 +95,21 @@
   <label>To<input id="rto"></label><label>Over (seconds)<input id="rsec" value="10"></label>
   <label>Afterward<select id="rend"><option value="hold">Hold the value</option><option value="off">Turn all outputs off</option></select></label>
   <button id="rgo">Start ramp</button></div></details>
-<details class="panel"><summary>Timed sequence</summary><div id="steps"></div>
+<details class="panel"><summary>Alerts</summary>
+  <div class="tools"><label class="check"><input type="checkbox" id="sound" checked> Sound</label>
+  <button id="notify">Turn on desktop notifications</button></div>
+  <p class="note">Alerts for a protection trip, a hardware fault, and an output reaching its current limit (CC).
+  They are only seen while this page is open.</p><ul id="events"></ul></details>
+<details class="panel"><summary>Timed sequence</summary>
+  <div class="tools"><label>Saved sequence<select id="seq"></select></label><button id="sload">Load</button><button id="sdel">Delete</button>
+  <label>Save steps as<input class="wide" id="sname" maxlength="40"></label><button id="ssave">Save</button></div><div id="steps"></div>
   <div class="tools"><button id="addstep">Add step</button><label>Afterward<select id="send"><option value="hold">Leave outputs as they are</option><option value="off">Turn all outputs off</option></select></label>
   <button id="sgo">Start sequence</button></div></details>
-<details class="panel"><summary>Tracking and beeper</summary><div class="tools">
-  <button id="track"></button><button id="beep"></button></div>
+<details class="panel"><summary>Front panel, tracking and beeper</summary>
+  <p id="paneltext"></p><div class="tools"><button id="ploc">Return to front panel</button>
+  <button id="prem">Remote (keys off except Lock)</button><button id="prwl">Lock every front-panel key</button></div>
+  <p>Front panel mode stays in effect while this page runs. If every key is locked and this page stops, use Remote here, or power-cycle the supply.</p>
+  <div class="tools"><button id="track"></button><button id="beep"></button></div>
   <p>Tracking makes outputs 2 and 3 follow each other's voltage. Turning it on sets output 3 to output 2's voltage, and both must be off.</p></details>
 <script>
 const $ = id => document.getElementById(id), root = $('channels');
@@ -132,12 +151,15 @@ function card(ch) {
     ${row('v', '')}<div class="hint" data-hint="v"></div>${row('i', '')}<div class="hint" data-hint="i"></div>
     <button data-b="apply">Apply</button><button data-b="toggle"></button>
     <button data-b="clear" hidden>Clear trip (stays off)</button>
-    <dl><dt>Protection trip</dt><dd data-f="trip"></dd><dt>Over-voltage limit</dt><dd data-f="ovp"></dd><dt>Over-current protection</dt><dd data-f="ocp"></dd></dl>
+    <dl><dt>Charge / energy</dt><dd data-f="energy"></dd><dt>Voltage range</dt><dd data-f="vr"></dd>
+    <dt>Current range</dt><dd data-f="ir"></dd><dt>Peak power</dt><dd data-f="pw"></dd>
+    <dt>Protection trip</dt><dd data-f="trip"></dd><dt>Over-voltage limit</dt><dd data-f="ovp"></dd><dt>Over-current protection</dt><dd data-f="ocp"></dd></dl>
     <details><summary>Protection and delays</summary>${row('ovp', '')}<div class="check"><input type="checkbox" id="ocp${ch}" data-ocp><label for="ocp${ch}">Over-current protection</label></div>
     ${row('ocp_delay', '')}<p>A long delay effectively disables over-current protection.</p>${row('rise', '')}${row('fall', '')}
     <p>Delays are 0 to 10 s. Use Apply above to send changes.</p></details>
-    <details><summary>My limits</summary><p>Highest values this page will send; blank means no limit. These are checked
-    only here. The front panel and other programs ignore them.</p>${row('v', 'cap')}${row('i', 'cap')}
+    <details><summary>My limits</summary><p>Highest values this page will send; blank means no limit. Only this page
+    checks them. The supply's over-voltage limit is the one it enforces itself, for the front panel too.</p>${row('v', 'cap')}${row('i', 'cap')}
+    <div class="check"><input type="checkbox" id="covp${ch}" data-capovp checked><label for="covp${ch}">Also set the over-voltage limit just above my voltage limit (5% or 0.2 V)</label></div>
     <button data-b="caps">Save limits</button></details>`;
   const b = n => el.querySelector(`[data-b=${n}]`);
   b('toggle').onclick = () => act(() => call('/api/output', { ch, on: !last.channels[ch - 1].on }),
@@ -186,7 +208,11 @@ async function apply(ch, el) {
 async function saveCaps(ch, el) {
   if (busy || offline) return;
   const c = read(el, 'cap', true);
-  if (c && await act(() => call('/api/limits', { ch, ...c }), `Limits for output ${ch} saved.`)) {
+  if (!c) return;
+  const ovp = el.querySelector('[data-capovp]').checked && c.v !== null && c.v !== undefined;
+  if (ovp && isLive(ch) && !confirm(`Output ${ch} is on. Change its over-voltage limit now?`)) return;
+  if (await act(() => call('/api/limits', { ch, ...c, ovp, live: ovp && isLive(ch) }),
+      ovp ? `Limits saved; over-voltage limit for output ${ch} set just above.` : `Limits for output ${ch} saved.`)) {
     el.querySelectorAll('[data-cap]').forEach(clean); render();
   }
 }
@@ -238,12 +264,60 @@ function addStep() {
   $('steps').append(d);
 }
 $('addstep').onclick = addStep; addStep();
-$('sgo').onclick = () => ask(true, 'This sequence can change and turn on outputs. Start it?', async () => {
+function readSteps() {
   const opt = (x, unit) => { if (!x.value.trim()) return null; const v = parseValue(x.value, unit); if (v === null) throw new Error(`“${x.value}” is not a valid value.`); return v; };
-  const steps = [...$('steps').children].map(d => { const g = k => d.querySelector(`[data-k=${k}]`);
+  return [...$('steps').children].map(d => { const g = k => d.querySelector(`[data-k=${k}]`);
     return { ch: +g('ch').value, v: opt(g('v'), 'V'), i: opt(g('i'), 'A'), on: g('on').value === '' ? null : g('on').value === '1', wait: opt(g('wait'), 's') ?? 0 }; });
-  return call('/api/job/start', { kind: 'sequence', steps, end: $('send').value, live: true });
-}, 'Sequence started.');
+}
+$('sgo').onclick = () => ask(true, 'This sequence can change and turn on outputs. Start it?',
+  () => call('/api/job/start', { kind: 'sequence', steps: readSteps(), end: $('send').value, live: true }), 'Sequence started.');
+$('ssave').onclick = () => {
+  const name = $('sname').value.trim(), exists = last && name in last.sequences;
+  if (exists && !confirm(`Replace sequence “${name}”?`)) return;
+  ask(false, '', () => call('/api/sequence/save', { name, steps: readSteps(), end: $('send').value, overwrite: exists }), 'Sequence saved.');
+};
+$('sload').onclick = () => {
+  const q = last?.sequences[$('seq').value]; if (!q) return;
+  $('steps').replaceChildren();
+  for (const st of q.steps) { addStep(); const g = k => $('steps').lastChild.querySelector(`[data-k=${k}]`);
+    g('ch').value = st.ch; g('v').value = st.v ?? ''; g('i').value = st.i ?? ''; g('on').value = st.on === null || st.on === undefined ? '' : st.on ? '1' : '0'; g('wait').value = st.wait; }
+  $('send').value = q.end; $('sname').value = $('seq').value;
+  notice = { text: `Loaded “${$('seq').value}”. Check the steps, then start it.` }; show();
+};
+$('sdel').onclick = () => { const name = $('seq').value; if (name && confirm(`Delete sequence “${name}”?`)) ask(false, '', () => call('/api/sequence/delete', { name }), 'Sequence deleted.'); };
+const PANEL = { LOC: 'Local: the front panel works normally.', REM: 'Remote: front-panel keys are off except Lock/Unlock.',
+  RWL: 'Locked: every front-panel key is off, including Lock/Unlock.' };
+for (const [id, mode] of [['ploc', 'LOC'], ['prem', 'REM'], ['prwl', 'RWL']])
+  $(id).onclick = () => ask(mode === 'RWL', 'Lock every front-panel key? Only this page (or a power cycle) can unlock it.',
+    () => call('/api/panel', { mode }), 'Front panel mode changed.');
+$('reset').onclick = () => ask(false, '', () => call('/api/stats/reset', {}), 'Totals reset.');
+
+// Alerts: new trip/fault/CC events raise a banner, a sound and (if allowed) a desktop notification.
+let seenEvent = null, audio = null;
+$('sound').checked = localStorage.getItem('sound') !== 'off';
+$('sound').onchange = () => localStorage.setItem('sound', $('sound').checked ? 'on' : 'off');
+$('notify').onclick = async () => { $('notify').textContent = await Notification.requestPermission() === 'granted'
+  ? 'Desktop notifications on' : 'Notifications blocked by the browser'; };
+$('alertok').onclick = () => { $('alert').hidden = true; };
+function beep() {
+  try { audio ??= new AudioContext(); const o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = 880; g.gain.value = 0.15; o.connect(g).connect(audio.destination); o.start(); o.stop(audio.currentTime + 0.25); } catch {}
+}
+function alerts(events) {
+  const list = $('events'), newest = events.length ? events.at(-1).id : 0;
+  if (seenEvent === null) seenEvent = newest;  // don't replay alerts from before this page opened
+  const fresh = events.filter(e => e.id > seenEvent && e.kind !== 'info');
+  seenEvent = Math.max(seenEvent, newest);
+  if (fresh.length) {
+    const text = fresh.map(e => e.text).join(' · ');
+    $('alerttext').textContent = text; $('alert').hidden = false;
+    if ($('sound').checked) beep();
+    if (window.Notification?.permission === 'granted') new Notification('EDU36311A', { body: text });
+  }
+  list.replaceChildren(...events.slice().reverse().map(e => { const li = document.createElement('li'), t = document.createElement('time');
+    li.className = e.kind; t.textContent = new Date(e.t * 1000).toLocaleTimeString(); li.append(t, e.text); return li; }));
+  if (!events.length) list.textContent = 'No alerts yet.';
+}
 $('jobstop').onclick = () => call('/api/job/stop', {}).then(refresh, e => { notice = { bad: true, text: e.message }; show(); });
 
 // Charts: one per quantity, three outputs each, drawn as plain SVG.
@@ -302,13 +376,19 @@ async function charts() {
 $('span').onchange = charts;
 function renderTools() {
   const off = busy || offline;
-  for (const id of ['track', 'beep', 'log', 'psave', 'papply', 'pdel', 'rgo', 'sgo']) $(id).disabled = off || (id === 'rgo' || id === 'sgo') && last?.job.running;
+  for (const id of ['track', 'beep', 'log', 'psave', 'papply', 'pdel', 'rgo', 'sgo', 'ssave', 'sdel', 'ploc', 'prem', 'prwl', 'reset']) $(id).disabled = off || (id === 'rgo' || id === 'sgo') && last?.job.running;
   if (!last) return;
   $('track').textContent = `Turn tracking ${last.track ? 'off' : 'on'}`; $('beep').textContent = `Turn beeper ${last.beep ? 'off' : 'on'}`;
   $('log').textContent = last.log.file ? 'Stop CSV log' : 'Start CSV log';
   $('logname').textContent = last.log.error || (last.log.file ? `Writing logs/${last.log.file}` : '');
-  const names = Object.keys(last.presets), sel = $('preset');
-  if ([...sel.options].map(o => o.value).join('\n') !== names.join('\n')) sel.replaceChildren(...names.map(n => new Option(n, n)));
+  for (const [id, items] of [['preset', last.presets], ['seq', last.sequences]]) {
+    const names = Object.keys(items), sel = $(id);
+    if ([...sel.options].map(o => o.value).join('\n') !== names.join('\n')) sel.replaceChildren(...names.map(n => new Option(n, n)));
+  }
+  $('paneltext').textContent = PANEL[last.panel] ?? `Front panel mode: ${last.panel}`;
+  for (const [id, mode] of [['ploc', 'LOC'], ['prem', 'REM'], ['prwl', 'RWL']]) if (last.panel === mode) $(id).disabled = true;
+  $('since').textContent = 'since ' + new Date(last.stats_since * 1000).toLocaleTimeString();
+  alerts(last.events);
   $('job').hidden = !last.job.running && !last.job.text;
   $('jobtext').textContent = (last.job.running ? 'Running: ' : 'Last run: ') + last.job.text;
   $('jobstop').hidden = $('jobwarn').hidden = !last.job.running;
@@ -325,7 +405,11 @@ function render() {
     el.classList.toggle('on', c.on && !offline && !(c.ovp_trip || c.ocp_trip));
     const tripped = c.ovp_trip || c.ocp_trip;  // the supply still reports a tripped output as on
     el.querySelector('.status').textContent = offline ? '? Unknown' : tripped ? '▲ TRIPPED' : c.on ? '● On' : '○ Off';
-    el.querySelector('.meas').textContent = c.meas_v.toFixed(3).padStart(7) + ' V\n' + c.meas_i.toFixed(4).padStart(7) + ' A';
+    el.querySelector('.meas').textContent = c.meas_v.toFixed(3).padStart(7) + ' V\n' + c.meas_i.toFixed(4).padStart(7) + ' A\n'
+      + (c.meas_v * c.meas_i).toFixed(3).padStart(7) + ' W';
+    const st = last.stats[n], rng = (r, d, u) => r ? `${r[0].toFixed(d)} to ${r[1].toFixed(d)} ${u}` : 'not on yet';
+    f('energy', `${(st.ah * 1000).toFixed(3)} mAh · ${(st.wh * 1000).toFixed(3)} mWh`);
+    f('vr', rng(st.v, 3, 'V')); f('ir', rng(st.i, 4, 'A')); f('pw', st.w ? st.w[1].toFixed(3) + ' W' : 'not on yet');
     const cap = last.limits[c.ch];
     el.querySelector('.mode').textContent = offline || !c.on ? '' : MODE[c.mode] ?? 'mode ' + c.mode;
     for (const k of CARD) {

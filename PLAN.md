@@ -1,96 +1,54 @@
-# EDU36311A web UI: build plan
+# EDU36311A web UI
 
-Status: reviewed by Fable (verdict: build with changes). The changes below override anything
-that conflicts with them. Building in phase order.
+Local web page for a Keysight EDU36311A triple-output supply, over SCPI on port 5025.
+Python standard library only; served on 127.0.0.1 so only this PC can use it.
 
-## Goal
-Easy-to-use local page, clear monospace type (Ioskeley Mono), able to set values and use the rest of
-the supply's features. Local PC only (127.0.0.1), Python standard library, no build step.
+Run: `python server.py [--ip 192.168.1.158] [--port 8311]`, then open http://127.0.0.1:8311/
+Tests: `python -m unittest` (simulated supply) and `node tests/ui_test.mjs` (browser, needs Edge).
 
-## Evidence
-Confirmed on this unit by query (firmware K-01.03.03): VOLT 0-6.18 / 0-30.9 V; CURR 0.002-5.15 /
-0.001-1.03 A; OVP 0.5-6.6 / 1.5-33 V; OCP state, OCP delay 0-3600 s; OUTP:DEL:RISE/FALL; OUTP:TRAC
-(OUTP:TRAC:STAT); ISUM<n>:COND; TRIG:SOUR, VOLT:TRIG, CURR:TRIG; DISP; SYST:BEEP:STAT; SYST:COMM:RLST.
-Rejected (-113): OUTP:COUP, INST:COUP:TRIG, LIST:VOLT, STEP, VOLT:SLEW, VOLT:SENS, FETC, SENS:DLOG,
-SYST:RWL query. Inconclusive (-410): VOLT:PROT:STAT, LIST:DWEL, MEM:STAT:CAT.
-Only writes tried so far: OUTP ON/OFF. No setpoint write has been tried.
-From the E36300 guide, a sibling series, NOT confirmed for this model:
-- ISUM<n>:COND 0 = off/unregulated, 1 = CC, 2 = CV, 3 = hardware failure.
-- OUTP:PROT:CLE (@n) clears a trip and can restore the output to its pre-fault state, so it may
-  turn the output ON.
-- Enabling tracking copies one 30 V output's voltage to the other; the triggering change is instant.
-- *SAV/*RCL 0-9; on the base model recall covers V, I, OVP, OCP; recalling an unused slot gives *RST
-  values. *SAV overwrites silently.
-- Delays apply to off-to-on transitions, including after a protection clear.
+## Files
+- `supply.py`: the SCPI link and every safety check on writes.
+- `runner.py`: background sampling, CSV logs, totals, alerts, named stores, ramps and sequences.
+- `server.py`: HTTP layer (`App` maps requests to the above).
+- `index.html`: the page. `fonts/`: Ioskeley Mono v2.2.0 (OFL-1.1).
+- Local data, not in git: `limits.json`, `presets.json`, `sequences.json`, `logs/`.
 
-## Safety rules (server-enforced)
-1. Every write goes through one validated endpoint per feature: finite number, real channel, type
-   checks, range from VOLT?/CURR?/VOLT:PROT? MIN/MAX at connect time. No raw SCPI endpoint.
-2. Optional per-output cap on voltage and current, stored in `limits.json`, checked on every path
-   that sets a value (set, preset, ramp, sequence, tracking, recall). Default: no cap.
-3. After each write read back; compare against a tolerance; report mismatch. Never auto-retry a write.
-   Error queue: drain before, read after each write, show any error.
-4. All-off: one button, always enabled, jumps any running ramp/sequence, never blocked by a cap.
-5. Reducing over-voltage limit below the present voltage, or turning an output on, shows the values
-   first. Changes to a live output are flagged on the button ("Apply live").
-6. Clear trip: turn the output off first, then clear, then read back and confirm it is still off.
-7. Tracking: require both 30 V outputs off; show resulting setpoint; enforce caps on both.
-8. Ramps/sequences run in the server: bounded length and step rate, one at a time, stop on any
-   error, on All-off, and on page request. On stop: hold last value (default) or turn off (option).
-9. *RCL only with all outputs off; only offered for slots this tool saved; no silent *SAV overwrite.
-10. Existing Host check + JSON content type stay on every endpoint.
-11. If the server loses the supply, output state shows "unknown", jobs abort, writes are rejected.
+## Features
+Set voltage, current, OVP, OCP and delays with read-back; on/off per output; ALL OFF; CV/CC/TRIPPED
+status; clear trip; watts, charge and energy, min/max while on; alerts (banner, sound, desktop
+notification) on trip, fault and CC; charts and table; CSV logging; presets; ramps; saved timed
+sequences; tracking; beeper; front-panel mode (local, remote, fully locked); per-output limits, which
+can also set the supply's own OVP just above the voltage limit (5% or 0.2 V, rounded up).
 
-## Phases
-1. Core: font; setpoint editing (V, I, OVP, OCP state and delay) with Apply per output; caps;
-   all-off; CV/CC badge; clear trip. Number entry accepts 3.3, 3.3V, 500mA; shows range; Enter
-   applies, Esc reverts; unsaved edits are never overwritten by the 1 s poll.
-2. Live: charts of V and I per output (canvas, last 10 min, no library), CSV logging to
-   `logs/` with start/stop, size cap.
-3. Multi-output: tracking, turn-on/off delays.
-4. Automation: named presets (JSON), ramps, timed sequences.
-5. Instrument: display/beeper, save/recall slots, triggered changes if still useful.
+## Safety rules (enforced by the server)
+1. Every write is validated: real channel, finite number, the supply's own MIN/MAX (re-read on every
+   connect), my limits, and voltage not above OVP. No raw SCPI endpoint. All values are read back.
+2. All-off bumps a generation counter before taking the lock, so nothing queued earlier can write after
+   it; polls give way between queries; it reconnects and resends once; it zeroes turn-off delays first,
+   confirms with OUTP? and MEAS:VOLT?, then restores them. It also stops any job.
+3. A change to a live output needs an explicit live flag. Output-on is refused above a limit.
+4. Tracking: both 30 V outputs must be off to enable; voltage writes check the partner too.
+5. Delays are capped at 10 s. Clear trip turns the output off first and confirms it stays off.
+6. Presets validate every output before writing any. *SAV/*RCL are not used.
+7. Host header check and JSON content type on every request (blocks other websites).
 
-## UI
-Three output cards in a row (stack when narrow). Large tabular-figure readouts for measured V/I;
-smaller editable fields for set values, units outside the field. Status always text + color, not
-color alone. All-off fixed top right, red. Advanced groups (delays, tracking, ramps) collapsed.
-Ioskeley Mono v2.2.0 (OFL-1.1, https://github.com/ahatem/IoskeleyMono): Regular, Medium, SemiBold,
-Bold woff2 in `fonts/` with the license file, served locally; fallback ui-monospace, Consolas.
-Keyboard usable, visible focus, 44 px targets, light and dark.
+## Behavior of this supply, found by testing (firmware K-01.03.03)
+- OUTP? reports the configured state: a tripped output still reads 1, and ISUM<n>:COND reads 4
+  (undocumented). The page shows TRIPPED from the trip flags instead.
+- After OUTP:PROT:CLE the trip flags take 1 to 2 s to clear.
+- SYST:LOC does not hold over LAN; SYST:COMM:RLST LOC does, even while the page keeps polling.
+- A command from a second client can interrupt the page's query (-410); the page shows "not
+  responding" for about 2 s, then reconnects.
+- A screenshot is available with HCOP:SDUM:DATA? (BMP, 800x480, RGB555, about 6 s); the page colors
+  were sampled from it.
+- Typical write round trip 1 to 4 s including read-back; all-off answered in 1 to 3.5 s.
 
-## Testing
-Unit tests with a fake SCPI server for parsing, range/cap checks, mismatch, disconnect mid-write,
-job abort. Live tests with nothing connected: writes to low values, read back, restore every original
-setting (5.05/24/24 V, 3/1/1 A, OVP 6.6/33/33, OCP off) and leave outputs off. First live write uses
-the unchanged current value. Protection-trip and clear-trip behavior is tested only if reachable
-without external hardware; otherwise marked untested. Browser checks in headless Edge with the fake.
+## Not done / limits
+- If this PC or server stops mid-ramp or mid-sequence, outputs stay at their last values.
+- Alerts are only raised while the page is open (events are kept on the server, last 200).
+- My limits are software-only; only the OVP is enforced by the supply.
+- Out of scope: remote access, users, raw SCPI console, calibration, firmware.
 
-## Out of scope
-Remote access, users/passwords, raw SCPI console, calibration commands, firmware.
-
-## Open questions
-Per-output caps: user has not given values (default none). *SAV/*RCL writes non-volatile memory:
-confirm slot use with the user before any test of it.
-
-## Changes after Fable's review (these take precedence)
-1. All-off: bumps a generation counter and sets an urgent flag before taking the lock; every other write
-   re-checks the generation under the lock, so nothing queued earlier can write after it. Polls give way
-   between queries. It reconnects once and resends if the link is down (the only retried write, as OFF is
-   safe to repeat). It zeroes turn-off delays first, confirms with OUTP? AND MEAS:VOLT?, then restores the
-   delays. Running jobs are stopped and joined. It works even while other writes are rejected.
-2. Delays are capped at 10 s. Clear-trip waits out the rise delay before declaring the output still off.
-3. Tracking is polled, and a voltage write to 2 or 3 checks range, cap, OVP and live state of both.
-4. Voltage above OVP is refused, and so is OVP below the set voltage. Output-on is refused when the
-   present setpoint is above a cap (front panel can change it). UI says caps are software-only.
-5. Number entry: strict full-match grammar, unit must fit the field, "M" rejected. A live output needs an
-   explicit live flag, checked by the server.
-6. Cut: *SAV/*RCL (JSON presets replace it), triggered changes, display control. Keep the beeper toggle.
-   Confirmation on every output-on is also cut.
-7. Server samples in the background for charts/logs; fonts served from a whitelist; presets are keys in
-   one JSON file; POST body bounded at 32 KB; ranges re-read at every connect; unknown ISUM shown raw.
-8. A server crash mid-ramp leaves the output at its last value: shown in the UI.
-9. Order: 1a write path/caps/all-off/voltage+current; 1b OVP, OCP, CV/CC, clear trip; 2 charts+CSV;
-   3 presets, ramps, sequences; 4 delays and tracking last; 5 beeper.
-10. Live tests snapshot real settings and restore in `finally`. Output-on tests need the user to confirm
-    nothing is connected for that session.
+## History
+Planned 2026-12-02, reviewed by Fable (verdict: build with changes; all changes adopted). The review's
+cuts: *SAV/*RCL, triggered changes, display control.

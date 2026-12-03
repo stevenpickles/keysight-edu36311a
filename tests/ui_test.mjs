@@ -1,0 +1,111 @@
+// Browser test of the page against the simulated supply. Needs Microsoft Edge.
+// Usage: node tests/ui_test.mjs [screenshot.png]
+import { spawn } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const UI = 'http://127.0.0.1:8399', CTL = 'http://127.0.0.1:8398';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const app = spawn('python', [join(import.meta.dirname, 'fake_app.py')], { stdio: ['ignore', 'pipe', 'ignore'] });
+await new Promise(r => app.stdout.once('data', r));
+const edge = spawn('C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', ['--headless=new', '--disable-gpu',
+  '--remote-debugging-port=9333', `--user-data-dir=${mkdtempSync(join(tmpdir(), 'edge-'))}`, '--window-size=1160,1400', 'about:blank'], { stdio: 'ignore' });
+let pages; for (let i = 0; i < 40; i++) { try { pages = await (await fetch('http://127.0.0.1:9333/json')).json(); if (pages.some(t => t.type === 'page')) break; } catch {} await sleep(250); }
+const ws = new WebSocket(pages.find(t => t.type === 'page').webSocketDebuggerUrl); await new Promise(r => ws.onopen = r);
+let id = 0; const wait = new Map(), errors = [], dialogs = [];
+const cmd = (method, params = {}) => new Promise(r => { wait.set(++id, r); ws.send(JSON.stringify({ id, method, params })); });
+ws.onmessage = m => { const j = JSON.parse(m.data);
+  if (j.id) wait.get(j.id)(j.result);
+  else if (j.method === 'Runtime.exceptionThrown') errors.push(j.params.exceptionDetails.exception?.description);
+  else if (j.method === 'Page.javascriptDialogOpening') { dialogs.push(j.params.message); cmd('Page.handleJavaScriptDialog', { accept: true }); } };
+const ev = async e => { const r = await cmd('Runtime.evaluate', { expression: e, awaitPromise: true, returnByValue: true });
+  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception.description); return r.result.value; };
+const fake = o => fetch(CTL, { method: 'POST', body: JSON.stringify(o) });
+const msg = () => ev('document.getElementById("msg").textContent');
+const click = sel => ev(`document.querySelector(${JSON.stringify(sel)}).click()`);
+const type = (sel, v) => ev(`(() => { const i = document.querySelector(${JSON.stringify(sel)}); i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event('input', {bubbles: true})); })()`);
+const text = sel => ev(`document.querySelector(${JSON.stringify(sel)}).textContent`);
+const card = n => `#channels > :nth-child(${n})`;
+let failed = 0;
+function check(name, ok, detail = '') { console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${ok ? '' : ' :: ' + detail}`); if (!ok) failed++; }
+async function until(fn, ms = 6000) { const end = Date.now() + ms; let v; while (Date.now() < end) { if (v = await fn()) return v; await sleep(200); } return v; }
+
+try {
+  await cmd('Page.enable'); await cmd('Runtime.enable');
+  await cmd('Page.navigate', { url: UI + '/' });
+  check('three output cards', await until(() => ev('document.querySelectorAll(".card").length === 3')));
+  check('Ioskeley Mono loaded', await ev('document.fonts.check(\'16px "Ioskeley Mono"\')'));
+
+  // Protection fields, applied with the Apply button.
+  await ev(`document.querySelector('${card(1)} details').open = true`);
+  await type('#ovp1', '5.5'); await type('#ocp_delay1', '200ms'); await type('#fall1', '2');
+  await click('#ocp1'); await ev(`document.querySelector('#ocp1').dispatchEvent(new Event('change'))`);
+  await click(`${card(1)} [data-b=apply]`);
+  check('protection fields apply', /read back/.test(await until(msg)), await msg());
+  check('protection shown', await until(async () => (await text(`${card(1)} [data-f=ovp]`)) === '5.50 V'
+    && (await text(`${card(1)} [data-f=ocp]`)) === 'On'), await text(`${card(1)} [data-f=ovp]`));
+
+  // My limits plus over-voltage limit.
+  await type('#capv1', '5'); await click(`${card(1)} [data-b=caps]`);
+  check('limit with OVP', /over-voltage limit for output 1 set/.test(await until(async () => /Limits/.test(await msg()) && msg())), await msg());
+  check('OVP set to 5.25 V', await until(async () => (await text(`${card(1)} [data-f=ovp]`)) === '5.25 V'), await text(`${card(1)} [data-f=ovp]`));
+  await type('#v1', '5.2'); await click(`${card(1)} [data-b=apply]`);
+  check('limit refuses 5.2 V', /above your 5 V limit/.test(await until(async () => /limit/.test(await msg()) && msg())), await msg());
+
+  // Output on: watts, mode badge, CC alert, totals.
+  await type('#v1', '4'); await click(`${card(1)} [data-b=apply]`); await until(async () => /read back/.test(await msg()));
+  await click(`${card(1)} [data-b=toggle]`);
+  check('output on, CV badge', await until(async () => (await text(`${card(1)} .status`)).includes('On') && (await text(`${card(1)} .mode`)) === 'CV'));
+  check('watts line', /W$/.test((await text(`${card(1)} .meas`)).trim()));
+  await fake({ modes: [1, null, null] });
+  check('CC alert banner', /current limit/.test(await until(async () => !(await ev('document.getElementById("alert").hidden')) && text('#alerttext'))));
+  check('CC badge', (await text(`${card(1)} .mode`)) === 'CC');
+  check('range shown while on', /to/.test(await text(`${card(1)} [data-f=vr]`)));
+  await fake({ modes: [null, null, null] }); await click('#alertok');
+
+  // Trip: label, alert, clear.
+  await fake({ trip: [1, 0, 0] });
+  check('TRIPPED label', await until(async () => (await text(`${card(1)} .status`)).includes('TRIPPED')));
+  check('trip alert', /tripped/.test(await until(async () => !(await ev('document.getElementById("alert").hidden')) && text('#alerttext'))));
+  await click(`${card(1)} [data-b=clear]`);
+  check('clear trip', /cleared/.test(await until(async () => /trip/.test(await msg()) && msg(), 9000)), await msg());
+  check('alert list has entries', (await ev('document.querySelectorAll("#events li").length')) >= 2);
+  await click('#reset'); check('totals reset', await until(async () => /Totals reset/.test(await msg())));
+
+  // Presets.
+  await ev(`document.getElementById('pname').value = 'bench'`); await click('#psave');
+  check('preset saved', await until(async () => /Preset saved/.test(await msg())));
+  await type('#v2', '3'); await click(`${card(2)} [data-b=apply]`); await until(async () => /read back/.test(await msg()));
+  await click('#papply');
+  check('preset applied', await until(async () => /Preset applied/.test(await msg())), await msg());
+  check('preset restored output 2', await until(async () => (await ev('document.getElementById("v2").value')) === '24.000'));
+
+  // Saved sequences.
+  const setStep = (k, v) => ev(`(() => { const x = document.querySelector('#steps > :last-child [data-k=${k}]'); x.value = ${JSON.stringify(v)}; })()`);
+  await setStep('ch', '2'); await setStep('v', '2.5'); await setStep('on', '1'); await setStep('wait', '0.5');
+  await click('#addstep'); await setStep('ch', '2'); await setStep('on', '0'); await setStep('wait', '0');
+  await ev(`document.getElementById('send').value = 'off'; document.getElementById('sname').value = 'blink'`); await click('#ssave');
+  check('sequence saved', await until(async () => /Sequence saved/.test(await msg())), await msg());
+  await ev(`document.getElementById('steps').replaceChildren()`); await click('#sload');
+  check('sequence loaded', (await ev('document.querySelectorAll("#steps > div").length')) === 2 && (await ev('document.getElementById("send").value')) === 'off');
+  await click('#sgo');
+  check('sequence runs to the end', /finished; outputs off/.test(await until(async () => /finished/.test(await text('#jobtext')) && text('#jobtext'), 10000)), await text('#jobtext'));
+
+  // Tracking, beeper, front panel.
+  await click('#track'); check('tracking on', await until(async () => (await text('#idn')).includes('tracking on')), await msg());
+  await click('#track'); await until(async () => !(await text('#idn')).includes('tracking on'));
+  await click('#ploc'); check('front panel local', await until(async () => /Local/.test(await text('#paneltext'))));
+  await click('#prwl'); check('front panel lock asks first', await until(async () => /Locked/.test(await text('#paneltext'))) && dialogs.some(d => /Lock every/.test(d)));
+  await click('#prem'); check('front panel remote', await until(async () => /Remote/.test(await text('#paneltext'))));
+
+  // All off.
+  await click(`${card(3)} [data-b=toggle]`); await until(async () => (await text(`${card(3)} .status`)).includes('On'));
+  await click('#alloff'); check('all off', await until(async () => /All outputs are off/.test(await msg())), await msg());
+  if (process.argv[2]) { await ev('document.querySelectorAll("details").forEach(d => d.open = true)'); await sleep(1200);
+    const s = await cmd('Page.captureScreenshot', { captureBeyondViewport: true }); writeFileSync(process.argv[2], Buffer.from(s.data, 'base64')); }
+  check('no script errors', errors.length === 0, JSON.stringify(errors));
+} catch (e) { check('test run', false, e.stack); }
+finally { ws.close(); edge.kill(); app.kill(); }
+console.log(failed ? `${failed} FAILED` : 'ALL PASSED');
+process.exit(failed ? 1 : 0);

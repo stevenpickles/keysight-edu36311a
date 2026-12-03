@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from runner import Presets, Runner, Sampler
+from runner import Runner, Sampler, Store, ovp_for, parse_steps, preset_changes, preset_of
 from supply import Busy, Limits, Refused, Supply, channel
 
 HERE = Path(__file__).parent
@@ -21,18 +21,41 @@ class App:
     def __init__(self, ip, port=5025, home=HERE):
         self.supply = Supply(ip, Limits(home / "limits.json"), port)
         self.sampler = Sampler(self.supply, home / "logs")
-        self.presets = Presets(home / "presets.json")
+        self.presets = Store(home / "presets.json")
+        self.sequences = Store(home / "sequences.json")
         self.runner = Runner(self.supply)
 
     def state(self):
-        return {**self.sampler.view(), "presets": self.presets.data, "job": self.runner.info}
+        return {**self.sampler.view(), "presets": self.presets.data, "sequences": self.sequences.data,
+                "job": self.runner.info}
 
     def fresh(self, result):
         self.sampler.sample()  # so the next /api/state shows the change
         return result
 
     def apply_preset(self, r):
-        return self.supply.apply(self.presets.get(r.get("name")), r.get("live", False))
+        return self.supply.apply(preset_changes(self.presets.get(r.get("name"))), r.get("live", False))
+
+    def save_sequence(self, r):
+        parse_steps(r.get("steps"))
+        if r.get("end") not in ("hold", "off"):
+            raise Refused("end must be hold or off")
+        return self.sequences.save(r.get("name"), {"steps": r["steps"], "end": r["end"]}, r.get("overwrite"))
+
+    def set_limits(self, r):
+        """Save a cap; optionally back the voltage cap with the supply's own OVP."""
+        ch = channel(r.get("ch"))
+        data = self.supply.limits.set(ch, r.get("v"), r.get("i"))
+        if r.get("ovp") is True and r.get("v") is not None:
+            if self.supply.ranges is None:
+                raise Refused("Limit saved, but the supply has not been read yet; OVP not set")
+            lo, hi = (self.supply.ranges["ovp"][k][ch - 1] for k in (0, 1))
+            ovp = ovp_for(data[str(ch)]["v"], lo, hi)
+            try:
+                self.supply.apply({ch: {"ovp": ovp}}, r.get("live", False))
+            except Refused as e:
+                raise Refused(f"Limit saved, but over-voltage limit not set: {e}")
+        return data
 
     def post(self, path, r):
         s, p = self.supply, path.removeprefix("/api/")
@@ -48,8 +71,12 @@ class App:
             "clear": lambda: s.clear_trip(r.get("ch")),
             "track": lambda: s.set_track(r.get("on")),
             "beep": lambda: s.set_beep(r.get("on")),
-            "limits": lambda: s.limits.set(r.get("ch"), r.get("v"), r.get("i")),
-            "preset/save": lambda: self.presets.save(r.get("name"), self.sampler.view(), r.get("overwrite")),
+            "limits": lambda: self.set_limits(r),
+            "panel": lambda: s.set_panel(r.get("mode")),
+            "stats/reset": self.sampler.reset_stats,
+            "preset/save": lambda: self.presets.save(r.get("name"), preset_of(self.sampler.view()), r.get("overwrite")),
+            "sequence/save": lambda: self.save_sequence(r),
+            "sequence/delete": lambda: self.sequences.delete(r.get("name")),
             "preset/delete": lambda: self.presets.delete(r.get("name")),
             "preset/apply": lambda: self.apply_preset(r),
             "log": lambda: self.sampler.start_log() if r.get("on") is True else self.sampler.stop_log(),
