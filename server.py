@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import discover
 from runner import Runner, Sampler, Store, ovp_for, parse_steps, preset_changes, preset_of
 from supply import Busy, Limits, Refused, Supply, channel
 
@@ -208,14 +209,27 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     ap = argparse.ArgumentParser(description=f"Local web UI for a Keysight EDU36311A (v{VERSION})")
     ap.add_argument("--ip", default=os.environ.get("EDU36311A_IP"),
-                    help="the supply's IP address (or set EDU36311A_IP)")
+                    help="the supply's IP address (or set EDU36311A_IP); without it, the local network is searched")
+    ap.add_argument("--serial", default=os.environ.get("EDU36311A_SERIAL"),
+                    help="only use the supply with this serial number (or set EDU36311A_SERIAL)")
     ap.add_argument("--port", type=int, default=8311, help="local port for the page (default 8311)")
     ap.add_argument("--version", action="version", version=VERSION)
     args = ap.parse_args()
     if not args.ip:
-        ap.error("give the supply's address: --ip 192.168.x.y (on the supply: Utilities > I/O Configuration > LAN Settings)")
+        print("Looking for an EDU36311A on the local network…", flush=True)
+        found = discover.find(args.serial)
+        if not found:
+            ap.error("no EDU36311A answered on this subnet" + (f" with serial {args.serial}" if args.serial else "")
+                     + ". Give its address with --ip (on the supply: Utilities > I/O Configuration > LAN Settings).")
+        if len(found) > 1:
+            print("\n".join(f"  {ip}  {idn}" for ip, idn in found))
+            ap.error("several EDU36311A supplies answered; choose one with --serial or --ip")
+        args.ip = found[0][0]
+        print(f"Found {found[0][1]} at {args.ip}", flush=True)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     server.app = App(args.ip)
+    server.app.supply.serial = args.serial
+    server.app.supply.finder = lambda serial: next(((ip, discover.SCPI_PORT) for ip, _ in discover.find(serial)), None)
     server.app.sampler.start()
     print(f"EDU36311A UI v{VERSION}: http://127.0.0.1:{args.port}/ for the supply at {args.ip}  (Ctrl+C to stop)",
           flush=True)

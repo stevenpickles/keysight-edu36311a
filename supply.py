@@ -155,6 +155,9 @@ class Supply:
         self.urgent_n = 0      # all-offs in progress
         self.last_slow = None  # newest settings reading (all-off restores turn-off delays from it)
         self.pon = None        # power-on state: RST (outputs off) or RCL0-9 (a saved state)
+        self.serial = None     # pinned at the first connect (or given): never talk to a different supply
+        self.finder = None     # serial -> (host, port) or None: finds the supply if its address changes
+        self.next_search = 0.0
         self.foreign = []      # errors in the supply's queue that our own commands did not cause
         self.expected = threading.local()  # the all-off generation a request was made under
         self.on_snapshot = lambda status, slow, volts=None: None  # set by the sampler
@@ -171,7 +174,20 @@ class Supply:
     def _open(self):
         """Connect without sending anything, so all-off can send OFF before any query."""
         if self.sock is None:
-            self.sock = socket.create_connection(self.addr, timeout=self.timeout)
+            try:
+                self.sock = socket.create_connection(self.addr, timeout=self.timeout)
+            except OSError:
+                # The supply may have a new address (a DHCP lease, say): look for the same serial,
+                # at most every 30 s, since a search takes about 2 s.
+                if not (self.finder and self.serial and time.monotonic() >= self.next_search):
+                    raise
+                self.next_search = time.monotonic() + 30
+                found = self.finder(self.serial)
+                if not found or found == self.addr:
+                    raise
+                print(f"Supply {self.serial} moved from {self.addr[0]} to {found[0]}", flush=True)
+                self.addr = found
+                self.sock = socket.create_connection(self.addr, timeout=self.timeout)
             self.identified = False
 
     def _connect(self):
@@ -190,6 +206,10 @@ class Supply:
                 self.idn = self._line()
             if "EDU36311A" not in self.idn:
                 raise OSError(f"unexpected instrument: {self.idn}")
+            serial = self.idn.split(",")[2].strip() if self.idn.count(",") >= 2 else ""
+            if self.serial and serial != self.serial:
+                raise OSError(f"a different supply (serial {serial}) is at {self.addr[0]}; expected {self.serial}")
+            self.serial = serial
             self.ranges = {
                 k: [self._list(f"{cmd}? {end},(@1:3)") for end in ("MIN", "MAX")]
                 for k, cmd in RANGED.items()

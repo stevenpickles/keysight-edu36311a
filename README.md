@@ -39,15 +39,25 @@ library: nothing to install besides Python.
 
 ## Start
 
-1. Find the supply's IP address on its front panel: **Utilities > I/O Configuration > LAN Settings**.
-2. Run:
+```
+python server.py
+```
 
-   ```
-   python server.py --ip 192.168.1.50
-   ```
+then open **http://127.0.0.1:8311/** (`--port` changes the port).
 
-   (or set the `EDU36311A_IP` environment variable and run `python server.py`).
-3. Open **http://127.0.0.1:8311/** (use `--port` to change the port).
+With no address given, the server looks for the supply on your local network. It sends one broadcast
+asking which devices run the VXI-11 instrument service (the method Keysight's own tools use; no mDNS),
+then asks each one to identify itself and keeps the EDU36311A. To list what it finds without starting
+the page, run `python discover.py`.
+
+- **Several supplies:** choose one with `--serial CN12345678` (or `EDU36311A_SERIAL`).
+- **Not found** (a supply behind a router, or a firewall blocking the replies): give its address with
+  `--ip 192.168.1.50` (or `EDU36311A_IP`). It is on the supply under
+  **Utilities > I/O Configuration > LAN Settings**.
+
+The server remembers the serial number of the supply it first connects to and never talks to a
+different one at that address. If the supply stops answering at its address, for example after a new
+DHCP lease, the server searches for that serial again (at most every 30 s) and reconnects.
 
 Stop it with Ctrl+C. If a ramp or sequence was set to end with all outputs off, that happens before
 the server exits.
@@ -97,7 +107,7 @@ testing.
 ## Development
 
 ```
-python -m unittest            # 52 tests against a simulated supply
+python -m unittest            # tests against a simulated supply
 node tests/ui_test.mjs        # browser test; finds Edge or Chrome, or set BROWSER
 python tests/fake_app.py      # the page against the simulated supply, on http://127.0.0.1:8399/
 ```

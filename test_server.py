@@ -1,7 +1,8 @@
-import http.client, json, re, socketserver, tempfile, threading, time, unittest
+import http.client, json, re, socket, socketserver, struct, tempfile, threading, time, unittest
 from pathlib import Path
 from runner import Runner, Sampler, Store, ovp_for, preset_changes, preset_of
 from server import App
+import discover
 from supply import Limits, Refused, Supply
 
 
@@ -18,6 +19,7 @@ class Fake(socketserver.ThreadingTCPServer):
         self.ocp, self.ocpd, self.rise, self.trip, self.beep = [0]*3, [.05]*3, [0.0]*3, [0]*3, 1
         self.restore_on_clear = False
         self.panel = "REM"
+        self.idn = "Keysight Technologies,EDU36311A,FAKE,1"
         self.pon = "RST"
         self.modes = [None] * 3  # force an ISUM condition value
         self.ctrip = [0] * 3
@@ -32,7 +34,7 @@ class Fake(socketserver.ThreadingTCPServer):
 
     def reply(self, cmd):
         fmt = lambda xs: ",".join(f"{x:+.8E}" for x in xs)
-        table = {"*IDN?": lambda: "Keysight Technologies,EDU36311A,FAKE,1",
+        table = {"*IDN?": lambda: self.idn,
                  "OUTP:PON:STAT?": lambda: self.pon,
                  "OUTP? (@1:3)": lambda: ",".join(map(str, self.on)),
                  "VOLT? (@1:3)": lambda: fmt(self.v), "CURR? (@1:3)": lambda: fmt(self.i),
@@ -716,6 +718,53 @@ class Tests(unittest.TestCase):
         app.post("/api/pon/ok", {"pon": "RCL0"})
         self.assertEqual(App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name)).settings.data["pon_ok"], "RCL0")
         self.assertEqual(self.fake.pon, "RCL0")  # the supply itself is not changed
+
+    # -- discovery -------------------------------------------------------------------------
+    def portmapper(self, vxi_port=1024):
+        """A fake portmapper on localhost that answers VXI-11 GETPORT like the supply does."""
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); sk.bind(("127.0.0.1", 0)); sk.settimeout(3)
+        def serve():
+            try:
+                data, addr = sk.recvfrom(1024)
+                xid = data[:4]
+                sk.sendto(xid + struct.pack(">6I", 1, 0, 0, 0, 0, vxi_port), addr)
+            except OSError:
+                pass
+        threading.Thread(target=serve, daemon=True).start()
+        self.addCleanup(sk.close)
+        return sk.getsockname()[1]
+
+    def test_discover_finds_the_supply_by_broadcast_and_idn(self):
+        pm = self.portmapper()
+        found = discover.find(broadcast="127.0.0.1", portmap_port=pm, scpi_port=self.fake.server_address[1], wait=0.5)
+        self.assertEqual(found, [("127.0.0.1", self.fake.idn)])
+        pm = self.portmapper()
+        self.assertEqual(discover.find("OTHER", "127.0.0.1", pm, self.fake.server_address[1], 0.5), [])
+
+    def test_discover_skips_other_instruments(self):
+        self.fake.idn = "Keysight Technologies,34465A,MY123,1"
+        pm = self.portmapper()
+        self.assertEqual(discover.find(broadcast="127.0.0.1", portmap_port=pm, scpi_port=self.fake.server_address[1], wait=0.5), [])
+
+    def test_refuses_a_different_supply_at_the_same_address(self):
+        self.s.state()
+        self.assertEqual(self.s.serial, "FAKE")
+        self.fake.idn = "Keysight Technologies,EDU36311A,SOMEONE-ELSE,1"; self.s._close()
+        with self.assertRaisesRegex(OSError, "different supply"):
+            self.s.state()
+
+    def test_finds_the_supply_again_after_its_address_changes(self):
+        real = self.s.addr
+        self.s.state(); self.s._close()
+        self.s.addr = ("127.0.0.1", 1)  # nothing there any more
+        asked = []
+        self.s.finder = lambda serial: asked.append(serial) or real
+        self.s.state()
+        self.assertEqual((asked, self.s.addr), (["FAKE"], real))
+        self.s._close(); self.s.addr = ("127.0.0.1", 1)
+        with self.assertRaises(OSError):  # searched less than 30 s ago: no new search
+            self.s.state()
+        self.assertEqual(asked, ["FAKE"])
 
 
 if __name__ == "__main__":

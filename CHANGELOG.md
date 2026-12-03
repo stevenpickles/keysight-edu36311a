@@ -4,6 +4,10 @@
 
 First release.
 
+- Finds the supply on the local network (VXI-11 broadcast and *IDN?), or use --ip; --serial picks one
+  of several. Never talks to a different supply at a known address; finds its own again if the address
+  changes.
+
 - Read and set voltage, current limit, over-voltage limit, over-current protection and its delay, and
   turn-on/turn-off delays for all three outputs. Every value is read back from the supply.
 - Turn outputs on and off; ALL OFF, which goes ahead of everything else, also works on a fresh
