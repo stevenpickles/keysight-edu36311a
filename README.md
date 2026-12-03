@@ -33,7 +33,9 @@ library: nothing to install besides Python.
 
 ## Requirements
 
-- Python 3.12 or later. Tested on 3.12, 3.13, 3.14 and 3.15 on Windows 11.
+- Python 3.12 or later, no other packages. The unit tests run on 3.12, 3.13 and 3.14 on Ubuntu and
+  Windows (GitHub Actions), and on 3.15 on Windows 11. The browser test and testing with a real
+  supply were on Windows 11 with Edge only.
 - A recent Edge or Chrome. Firefox has not been tested.
 - The supply on your network. Tested with firmware K-01.03.03-01.00-01.03-01.01.
 
