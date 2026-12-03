@@ -456,7 +456,7 @@ function draw(id, off, unit, name) {
   }
   const leg = box.querySelector('.legend'); leg.replaceChildren(...[0, 1, 2].map(c => { const s = document.createElement('span');
     const k = document.createElement('span'); k.className = 'key'; k.style.borderTop = `3px ${['solid', 'dashed', 'dotted'][c]} var(--s${c + 1})`;
-    s.append(k, `Output ${c + 1} ${pts.length ? pts.at(-1)[off + c].toFixed(unit === 'A' ? 4 : 3) : '-'} ${unit}`); return s; }));
+    s.append(k, `Output ${c + 1} ${pts.length ? pts.at(-1)[off + c].toFixed(3) : '-'} ${unit}`); return s; }));
   const tip = box.querySelector('.tip'), at = tipAt[id];
   if (at !== null && pts.length) {
     const want = t0 + Math.max(0, (at * W - L)) / (W - L - R) * span;
@@ -464,7 +464,7 @@ function draw(id, off, unit, name) {
     el.append(svg('line', { x1: X(r[0]), x2: X(r[0]), y1: T, y2: H - B, stroke: 'var(--dim)', 'stroke-width': 1 }));
     tip.style.display = 'block'; tip.style.left = Math.min(70, X(r[0]) / W * 100) + '%';
     tip.replaceChildren(...[0, 1, 2].map(c => { const p = document.createElement('div'), b = document.createElement('b');
-      b.textContent = r[off + c].toFixed(4) + ' ' + unit; const k = document.createElement('span'); k.className = 'key'; k.style.borderTop = `3px ${['solid', 'dashed', 'dotted'][c]} var(--s${c + 1})`;
+      b.textContent = r[off + c].toFixed(3) + ' ' + unit; const k = document.createElement('span'); k.className = 'key'; k.style.borderTop = `3px ${['solid', 'dashed', 'dotted'][c]} var(--s${c + 1})`;
       p.append(k, b, ` output ${c + 1}`); return p; }), new Date(r[0] * 1000).toLocaleTimeString());
   } else tip.style.display = 'none';
   box.querySelector('.plot').replaceChildren(el);
@@ -476,7 +476,7 @@ async function charts() {
   const t = document.createElement('table');
   t.innerHTML = '<tr><th>Time</th><th>V1</th><th>V2</th><th>V3</th><th>A1</th><th>A2</th><th>A3</th></tr>';
   for (const r of hist.slice(-20).reverse()) { const tr = t.insertRow();
-    [new Date(r[0] * 1000).toLocaleTimeString(), ...r.slice(1).map(x => x.toFixed(4))].forEach(x => tr.insertCell().textContent = x); }
+    [new Date(r[0] * 1000).toLocaleTimeString(), ...r.slice(1).map(x => x.toFixed(3))].forEach(x => tr.insertCell().textContent = x); }
   $('table').replaceChildren(t);
 }
 $('span').onchange = charts;
@@ -517,11 +517,11 @@ function render() {
     el.querySelector('.status').classList.toggle('trip', !!tripped && !offline);
     el.querySelector('.status').textContent = offline ? '? Unknown' : tripped ? '▲ TRIPPED' : c.on ? '● ON'
       : regulating(c) ? '◐ Turning off' : '○ Off';
-    el.querySelector('.meas').textContent = c.meas_v.toFixed(3).padStart(7) + ' V\n' + c.meas_i.toFixed(4).padStart(7) + ' A\n'
+    el.querySelector('.meas').textContent = c.meas_v.toFixed(3).padStart(7) + ' V\n' + c.meas_i.toFixed(3).padStart(7) + ' A\n'
       + (c.meas_v * c.meas_i).toFixed(3).padStart(7) + ' W';
     const st = last.stats[n], rng = (r, d, u) => r ? `${r[0].toFixed(d)} to ${r[1].toFixed(d)} ${u}` : 'not on yet';
     f('energy', `${(st.ah * 1000).toFixed(3)} mAh · ${(st.wh * 1000).toFixed(3)} mWh`);
-    f('vr', rng(st.v, 3, 'V')); f('ir', rng(st.i, 4, 'A')); f('pw', st.w ? st.w[1].toFixed(3) + ' W' : 'not on yet');
+    f('vr', rng(st.v, 3, 'V')); f('ir', rng(st.i, 3, 'A')); f('pw', st.w ? st.w[1].toFixed(3) + ' W' : 'not on yet');
     const cap = last.limits[c.ch];
     el.querySelector('.mode').textContent = offline || !liveNow(c) ? '' : MODE[c.mode] ?? 'mode ' + c.mode;
     for (const k of CARD) {
