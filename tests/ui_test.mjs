@@ -17,7 +17,7 @@ const candidates = [process.env.BROWSER,
 const browser = candidates.find(existsSync);
 if (!browser) { console.log('No Edge or Chrome found; set BROWSER.'); app.kill(); process.exit(2); }
 console.log('Browser:', browser);
-const edge = spawn(browser, ['--headless=new', '--disable-gpu',
+const edge = spawn(browser, ['--headless=new', '--disable-gpu', '--mute-audio',  // the page beeps on alerts
   '--remote-debugging-port=9333', `--user-data-dir=${mkdtempSync(join(tmpdir(), 'edge-'))}`, '--window-size=1160,1400', 'about:blank'], { stdio: 'ignore' });
 let pages = [];
 for (let i = 0; i < 120 && !pages.some(t => t.type === 'page'); i++) {  // up to 30 s for the browser to start
