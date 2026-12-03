@@ -205,7 +205,7 @@ function card(ch) {
       ? `Output ${ch} turns off after its ${r.fall_delay} s off delay; it is live until then.`
       : `Output ${ch} turned ${on ? 'on' : 'off'}.`); };
   // Off is one click (stopping power must be quick); on is press-and-hold.
-  b('toggle').onclick = () => turn(false);  // this button only ever turns off
+  onPress(b('toggle'), () => turn(false));  // this button only ever turns off
   holdButton(el.querySelector('[data-s=on]'), () => turn(true));
   holdButton(el.querySelector('[data-s=apply]'), () => apply(ch, el, true));
   b('clear').onclick = () => act(() => call('/api/clear', { ch }), `Output ${ch} trip cleared; it is off.`);
@@ -252,6 +252,12 @@ function holdButton(btn, onDone) {
   btn.addEventListener('keyup', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (t0 !== null) stop(); } });
   btn.addEventListener('blur', () => { if (t0 !== null) stop(); });
   btn.addEventListener('click', e => e.preventDefault());  // a click alone never acts
+}
+// Off buttons act on press, not on release: stopping power should not wait for the mouse to come up.
+// The click that follows a press is ignored; a click with no press (Enter or Space) still acts.
+function onPress(btn, fn) {
+  btn.addEventListener('pointerdown', e => { if (e.button === 0 && !btn.disabled) { e.preventDefault(); fn(); } });
+  btn.addEventListener('click', e => { if (e.detail === 0) fn(); });  // detail 0: from the keyboard
 }
 function setHold(btn, label, disabled) {
   btn.querySelector('.label').textContent = label;
@@ -333,7 +339,7 @@ async function act(fn, done) {
   await refresh();
   return ok;
 }
-$('alloff').onclick = async () => {  // never waits for anything else
+onPress($('alloff'), async () => {  // never waits for anything else
   epoch++;
   try {
     const r = await call('/api/alloff', {});
@@ -346,7 +352,7 @@ $('alloff').onclick = async () => {  // never waits for anything else
   } catch (e) { notice = { at: Date.now(), bad: true, text: 'ALL OFF NOT CONFIRMED: ' + e.message }; }
   epoch++;
   refresh();
-};
+});
 const val = (id, unit) => { const x = parseValue($(id).value, unit); if (x === null) throw new Error(`“${$(id).value}” is not a valid value.`); return x; };
 // Runs fn inside act(); asks first when outputs are live and the job would change them.
 const ask = (live, text, fn, done) => { if (busy || offline || !last || live && !confirm(text)) return; act(fn, done); };

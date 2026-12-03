@@ -56,6 +56,10 @@ async function hold(sel, ms = 1300, touch = false) {
     await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 });
   }
 }
+// Mouse down only (no release), and the release on its own.
+async function mouseAt(sel, type) { await ev(`document.querySelector(${JSON.stringify(sel)}).scrollIntoView({ block: "center" })`); const r = await rect(sel);
+  await cmd('Input.dispatchMouseEvent', { type, x: r.x + r.w / 2, y: r.y + r.h / 2, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 }); }
+const press = sel => mouseAt(sel, 'mousePressed'), release = sel => mouseAt(sel, 'mouseReleased');
 const holdOn = (n, ms, touch) => hold(`${card(n)} [data-s=on]`, ms, touch);
 const holdApply = n => hold(`${card(n)} [data-s=apply]`);
 let failed = 0;
@@ -214,7 +218,10 @@ try {
   await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
   check('holding Enter applies', await until(async () => /read back/.test(await msg()) && (await ev('document.getElementById("v1").value')) === '3.600'),
     await msg());
-  await click(`${card(1)} [data-b=toggle]`); await until(async () => (await text(`${card(1)} .status`)).includes('Off'));
+  await press(`${card(1)} [data-b=toggle]`);
+  check('turn off acts on mouse down', await until(async () => (await text(`${card(1)} .status`)).includes('Off'), 3000), await text(`${card(1)} .status`));
+  await release(`${card(1)} [data-b=toggle]`); await sleep(500);
+  check('letting go after turning off does nothing more', (await text(`${card(1)} .status`)).includes('Off'), await text(`${card(1)} .status`));
 
   // A preset called "constructor" is new, not a replacement.
   const d0 = dialogs.length;
@@ -228,7 +235,8 @@ try {
 
   // All off.
   await holdOn(3); await until(async () => (await text(`${card(3)} .status`)).includes('ON'));
-  await click('#alloff'); check('all off', await until(async () => /All outputs are off/.test(await msg())), await msg());
+  await press('#alloff'); check('ALL OFF acts on mouse down', await until(async () => /All outputs are off/.test(await msg())), await msg());
+  await release('#alloff');
   if (process.argv[2]) { await ev('document.querySelectorAll("details").forEach(d => d.open = true)'); await sleep(1200);
     const s = await cmd('Page.captureScreenshot', { captureBeyondViewport: true }); writeFileSync(process.argv[2], Buffer.from(s.data, 'base64')); }
   check('no script errors', errors.length === 0, JSON.stringify(errors));
