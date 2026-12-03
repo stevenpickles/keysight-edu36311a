@@ -14,7 +14,11 @@ First release.
   connection, and holds at 0 V any output that is counting down its own turn-off delay.
 - Status that follows the supply within about 0.2 s: on/off, CV/CC, "turning off", trips.
 - Clear protection trips (the output stays off).
-- Press and hold (1 s, with fill) to turn an output on or change a live one; turning off is one click.
+- Press and hold (1 s, with fill) to turn an output on or change a live one. Turning off and ALL OFF act
+  as soon as the button is pressed down.
+- A live output stands out: bright border and header in its own colour, a glow and a solid ON badge.
+- Readings to the thousandth (mV, mA), as on the supply's screen; ranges shown while a field is edited;
+  statistics, protection settings and limits folded into each output's Details section.
 - Watts, charge, energy and voltage/current ranges while on; charts of the last 30 minutes; CSV logging.
 - Alerts for trips, hardware faults and sustained current limiting (banner, sound, desktop
   notification); errors from the supply's own error queue listed.

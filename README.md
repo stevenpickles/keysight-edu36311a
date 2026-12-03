@@ -40,6 +40,8 @@ library: nothing to install besides Python.
 ## Start
 
 ```
+git clone https://github.com/stevenpickles/keysight-edu36311a.git
+cd keysight-edu36311a
 python server.py
 ```
 
@@ -111,6 +113,8 @@ python -m unittest            # tests against a simulated supply
 node tests/ui_test.mjs        # browser test; finds Edge or Chrome, or set BROWSER
 python tests/fake_app.py      # the page against the simulated supply, on http://127.0.0.1:8399/
 ```
+
+Branches, pull requests and releases are described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
