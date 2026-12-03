@@ -71,6 +71,12 @@ try {
   check('three output cards', await until(() => ev('document.querySelectorAll(".card").length === 3')));
   check('no alert bar before any alert', await ev('getComputedStyle(document.getElementById("alert")).display === "none"'));
   check('version shown', /^v\d+\.\d+\.\d+$/.test(await text('#version')), await text('#version'));
+  const hintSeen = () => ev(`getComputedStyle(document.querySelector('${card(1)} [data-hint=v]')).display !== 'none'`);
+  const cardH = () => ev(`document.querySelector('${card(1)}').getBoundingClientRect().height`);
+  const h0 = await cardH(), hidden0 = !(await hintSeen());
+  await ev(`document.getElementById('v1').focus()`);
+  check('range hint only while editing, card keeps its size', hidden0 && await hintSeen() && await cardH() === h0, `${h0} -> ${await cardH()}`);
+  await ev(`document.getElementById('v1').blur()`);
   check('no power-up warning when it is RST', await ev('getComputedStyle(document.getElementById("ponwarn")).display === "none"'));
   await fake({ pon: 'RCL3' });  // seen at the next connect
   await fake({ drop_on: 'OUTP? (@1:3);:VOLT? (@1:3);:CURR? (@1:3);:VOLT:PROT:TRIP? (@1:3);:CURR:PROT:TRIP? (@1:3);:STAT:QUES:INST:ISUM1:COND?;:STAT:QUES:INST:ISUM2:COND?;:STAT:QUES:INST:ISUM3:COND?;:OUTP:TRAC?' });
@@ -88,7 +94,7 @@ try {
   check('Ioskeley Mono loaded', await ev('document.fonts.check(\'16px "Ioskeley Mono"\')'));
 
   // Protection fields, applied with the Apply button.
-  await ev(`document.querySelector('${card(1)} details').open = true`);
+  await ev(`document.querySelectorAll('${card(1)} details').forEach(d => d.open = true)`);
   await type('#ovp1', '5.5'); await type('#ocp_delay1', '200ms'); await type('#fall1', '2');
   await click('#ocp1'); await ev(`document.querySelector('#ocp1').dispatchEvent(new Event('change'))`);
   await click(`${card(1)} [data-b=apply]`);
@@ -163,7 +169,7 @@ try {
     await text(`${card(1)} [data-s=on] .label`));
   check('confirmed after', await until(async () => (await text(`${card(1)} [data-b=toggle]`)) === 'Turn off output 1'));
   await fake({ delay: {} });
-  await ev(`document.querySelector('${card(2)} details:last-of-type').open = true`);
+  await ev(`document.querySelectorAll('${card(2)} details').forEach(d => d.open = true)`);
   await type('#capv2', '1'); await click('#covp2'); await click(`${card(2)} [data-b=caps]`);
   await until(async () => /Limits for output 2/.test(await msg()));
   await holdOn(2, 1300, true);  // by touch
