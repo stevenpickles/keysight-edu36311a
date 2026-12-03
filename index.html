@@ -30,6 +30,12 @@
   .card:focus-within { --acc: var(--hi); }
   /* A live output: its card lifts toward its own colour, as a second signal next to the On badge. */
   .card.on { background: color-mix(in srgb, var(--body) 62%, var(--dimc)); }
+  /* Hold to confirm: the button fills from left to right while pressed; it acts only when full. */
+  .hold { position: relative; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none;
+    -webkit-touch-callout: none; border: 2px solid var(--hi); }
+  .hold .fill { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--hi); opacity: .45; pointer-events: none; }
+  .hold .label { position: relative; pointer-events: none; }
+  .changes { margin: 6px 0 0; font-size: 13px; color: #fff; min-height: 0; } .changes:empty { display: none; }
   .head { display: flex; justify-content: space-between; align-items: center; font-weight: 700; font-size: 17px;
     margin: 0 -16px; background: var(--acc); color: #000; padding: 6px 12px; }
   .status { border: 1px solid #000; border-radius: 5px; padding: 0 8px; }
@@ -165,7 +171,8 @@ function card(ch) {
     <input id="${cap}${k}${ch}" data-${cap || 'set'}="${k}" inputmode="decimal" autocomplete="off"><span>${F[k][1]}</span></div>`;
   el.innerHTML = `<div class="head"><span>Output ${ch} <span class="mode"></span></span><span class="status"></span></div><div class="meas"></div>
     ${row('v', '')}<div class="hint" data-hint="v"></div>${row('i', '')}<div class="hint" data-hint="i"></div>
-    <button data-b="apply">Apply</button><button data-b="toggle"></button>
+    <button data-b="apply">Apply</button><button class="hold" data-s="apply"></button><p class="changes" data-f="changes"></p>
+    <button data-b="toggle"></button><button class="hold" data-s="on"></button>
     <button data-b="clear" hidden>Clear trip (stays off)</button>
     <dl><dt>Charge / energy</dt><dd data-f="energy"></dd><dt>Voltage range</dt><dd data-f="vr"></dd>
     <dt>Current range</dt><dd data-f="ir"></dd><dt>Peak power</dt><dd data-f="pw"></dd>
@@ -178,11 +185,14 @@ function card(ch) {
     <div class="check"><input type="checkbox" id="covp${ch}" data-capovp checked><label for="covp${ch}">Also set the over-voltage limit just above my voltage limit (5% or 0.2 V)</label></div>
     <button data-b="caps">Save limits</button></details>`;
   const b = n => el.querySelector(`[data-b=${n}]`);
-  b('toggle').onclick = () => { const on = !last.channels[ch - 1].on;
-    pending[ch] = on ? 'Turning on…' : 'Turning off…';
+  const turn = on => { pending[ch] = on ? 'Turning on…' : 'Turning off…';
     act(() => call('/api/output', { ch, on }), r => r.fall_delay > 0
       ? `Output ${ch} turns off after its ${r.fall_delay} s off delay; it is live until then.`
       : `Output ${ch} turned ${on ? 'on' : 'off'}.`); };
+  // Off is one click (stopping power must be quick); on is press-and-hold.
+  b('toggle').onclick = () => turn(false);  // this button only ever turns off
+  holdButton(el.querySelector('[data-s=on]'), () => turn(true));
+  holdButton(el.querySelector('[data-s=apply]'), () => apply(ch, el, true));
   b('clear').onclick = () => act(() => call('/api/clear', { ch }), `Output ${ch} trip cleared; it is off.`);
   el.querySelector('[data-ocp]').onchange = e => { e.target.classList.add('dirty'); render(); };
   b('apply').onclick = () => apply(ch, el);
@@ -195,6 +205,53 @@ function card(ch) {
     };
   }
   return el;
+}
+// A hold-to-confirm button: it fills from left to right while pressed (mouse, touch, pen, or Enter/Space)
+// and acts only when full. Letting go early empties it and nothing happens.
+const HOLD_MS = 1000;
+function holdButton(btn, onDone) {
+  btn.innerHTML = '<span class="fill"></span><span class="label"></span>';
+  const fill = btn.querySelector('.fill');
+  let t0 = null, frame = null;
+  const stop = () => { t0 = null; cancelAnimationFrame(frame); fill.style.width = '0'; };
+  const step = () => {
+    const f = Math.min(1, (performance.now() - t0) / HOLD_MS);
+    fill.style.width = `${f * 100}%`;
+    if (f < 1) { frame = requestAnimationFrame(step); return; }
+    stop();
+    if (!btn.disabled) onDone();
+  };
+  const start = () => { if (btn.disabled || t0 !== null) return; t0 = performance.now(); frame = requestAnimationFrame(step); };
+  btn.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    e.preventDefault(); btn.focus(); btn.setPointerCapture(e.pointerId); start();
+  });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) btn.addEventListener(ev, () => { if (t0 !== null) stop(); });
+  btn.addEventListener('contextmenu', e => e.preventDefault());  // a long touch must not open a menu
+  btn.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    if (!e.repeat) start();
+  });
+  btn.addEventListener('keyup', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (t0 !== null) stop(); } });
+  btn.addEventListener('blur', () => { if (t0 !== null) stop(); });
+  btn.addEventListener('click', e => e.preventDefault());  // a click alone never acts
+}
+function setHold(btn, label, disabled) {
+  btn.querySelector('.label').textContent = label;
+  btn.setAttribute('aria-label', label + (disabled ? '' : ' (press and hold for one second)'));
+  btn.disabled = disabled;
+}
+// What Apply would send, shown next to the hold button on a live output (no side effects, unlike read()).
+function describe(el) {
+  const parts = [];
+  for (const inp of el.querySelectorAll('[data-set].dirty')) {
+    const k = inp.dataset.set, x = parseValue(inp.value, F[k][1]);
+    parts.push(x === null ? `${F[k][0].toLowerCase()}: “${inp.value}” is not valid` : `${F[k][0].toLowerCase()} ${x} ${F[k][1]}`);
+  }
+  const ocp = el.querySelector('[data-ocp].dirty');
+  if (ocp) parts.push(`over-current protection ${ocp.checked ? 'on' : 'off'}`);
+  return parts.join(', ');
 }
 const put = (inp, v) => { if (inp.value !== v) inp.value = v; };
 function clean(inp) { inp.classList.remove('dirty'); inp.removeAttribute('aria-invalid'); }
@@ -219,7 +276,7 @@ const regulating = c => c.mode === 1 || c.mode === 2;
 const liveNow = c => c.on || regulating(c);
 const isLive = ch => liveNow(last.channels[ch - 1]) || last.track && ch > 1 && last.channels.slice(1).some(liveNow);
 const anyOn = () => last.channels.some(liveNow);
-async function apply(ch, el) {
+async function apply(ch, el, held = false) {
   if (busy || offline) return;
   const vals = read(el, 'set', false), ocp = el.querySelector('[data-ocp]');
   if (vals && ocp.classList.contains('dirty')) vals.ocp_on = ocp.checked;
@@ -229,7 +286,11 @@ async function apply(ch, el) {
   hidden.forEach(x => x.closest('details').open = true);
   const list = Object.entries(vals).map(([k, x]) => k === 'ocp_on' ? `over-current protection ${x ? 'on' : 'off'}`
     : `${F[k][0].toLowerCase()} ${x} ${F[k][1]}`).join(', ');
-  if ((live || hidden.length) && !confirm(`${live ? `Output ${ch} is on. ` : ''}Set output ${ch}: ${list}?`)) return;
+  if (live && !held) {  // Enter in a field, or a stale click: holding the button is the confirmation
+    el.querySelector('[data-s=apply]').focus();
+    say(`Output ${ch} is on: press and hold “Hold to apply live” to set ${list}.`); show(); return;
+  }
+  if (!live && hidden.length && !confirm(`Set output ${ch}: ${list}?`)) return;
   const ok = await act(() => call('/api/set', { ch, values: vals, live }), `Output ${ch} set and read back.`);
   if (ok) { el.querySelectorAll('[data-set], [data-ocp]').forEach(clean); render(); }
 }
@@ -471,10 +532,16 @@ function render() {
     el.querySelector('[data-f=trip]').classList.toggle('trip', !!trip);
     const a = el.querySelector('[data-b=apply]'), t = el.querySelector('[data-b=toggle]');
     const live = isLive(c.ch);
-    a.textContent = live ? 'Apply live' : 'Apply'; a.classList.toggle('live', live);
-    a.disabled = busy || offline || !el.querySelector('[data-set].dirty, [data-ocp].dirty');
-    t.textContent = pending[c.ch] ?? `Turn ${c.on ? 'off' : 'on'} output ${c.ch}`;
+    const dirty = !!el.querySelector('[data-set].dirty, [data-ocp].dirty');
+    const so = el.querySelector('[data-s=on]'), sa = el.querySelector('[data-s=apply]');
+    a.textContent = 'Apply'; a.hidden = live; sa.hidden = !live;
+    a.disabled = busy || offline || !dirty;
+    setHold(sa, 'Hold to apply live', busy || offline || !dirty);
+    el.querySelector('[data-f=changes]').textContent = live && dirty ? 'Will set ' + describe(el) : '';
+    t.hidden = !c.on; so.hidden = c.on;  // off: one click; on: press and hold
+    t.textContent = pending[c.ch] ?? `Turn off output ${c.ch}`;
     t.disabled = busy || offline;
+    setHold(so, pending[c.ch] ?? `Hold to turn on output ${c.ch}`, busy || offline);
     el.querySelector('[data-b=caps]').disabled = busy || offline;
   });
 }

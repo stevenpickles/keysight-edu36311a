@@ -19,10 +19,15 @@ if (!browser) { console.log('No Edge or Chrome found; set BROWSER.'); app.kill()
 console.log('Browser:', browser);
 const edge = spawn(browser, ['--headless=new', '--disable-gpu',
   '--remote-debugging-port=9333', `--user-data-dir=${mkdtempSync(join(tmpdir(), 'edge-'))}`, '--window-size=1160,1400', 'about:blank'], { stdio: 'ignore' });
-let pages; for (let i = 0; i < 40; i++) { try { pages = await (await fetch('http://127.0.0.1:9333/json')).json(); if (pages.some(t => t.type === 'page')) break; } catch {} await sleep(250); }
+let pages = [];
+for (let i = 0; i < 120 && !pages.some(t => t.type === 'page'); i++) {  // up to 30 s for the browser to start
+  try { pages = await (await fetch('http://127.0.0.1:9333/json')).json(); } catch {} await sleep(250);
+}
+if (!pages.some(t => t.type === 'page')) { console.log('The browser did not start in 30 s'); edge.kill(); app.kill(); process.exit(2); }
 const ws = new WebSocket(pages.find(t => t.type === 'page').webSocketDebuggerUrl); await new Promise(r => ws.onopen = r);
 let id = 0; const wait = new Map(), errors = [], dialogs = [];
-const cmd = (method, params = {}) => new Promise(r => { wait.set(++id, r); ws.send(JSON.stringify({ id, method, params })); });
+const cmd = (method, params = {}) => new Promise((r, no) => { const n = ++id; wait.set(n, r);
+  setTimeout(() => no(new Error(`${method} got no answer in 15 s`)), 15000); ws.send(JSON.stringify({ id: n, method, params })); });
 ws.onmessage = m => { const j = JSON.parse(m.data);
   if (j.id) wait.get(j.id)(j.result);
   else if (j.method === 'Runtime.exceptionThrown') errors.push(j.params.exceptionDetails.exception?.description);
@@ -35,12 +40,31 @@ const click = sel => ev(`document.querySelector(${JSON.stringify(sel)}).click()`
 const type = (sel, v) => ev(`(() => { const i = document.querySelector(${JSON.stringify(sel)}); i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event('input', {bubbles: true})); })()`);
 const text = sel => ev(`document.querySelector(${JSON.stringify(sel)}).textContent`);
 const card = n => `#channels > :nth-child(${n})`;
+const rect = sel => ev(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect();
+  return { x: r.x, y: r.y, w: r.width, h: r.height }; })()`);
+// Press and hold a button for `ms`, with the mouse or a finger, then let go.
+async function hold(sel, ms = 1300, touch = false) {
+  await ev(`document.querySelector(${JSON.stringify(sel)}).scrollIntoView({ block: 'center' })`);
+  const r = await rect(sel), x = r.x + r.w / 2, y = r.y + r.h / 2;
+  if (touch) {
+    await cmd('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    await sleep(ms);
+    await cmd('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  } else {
+    await cmd('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
+    await sleep(ms);
+    await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 });
+  }
+}
+const holdOn = (n, ms, touch) => hold(`${card(n)} [data-s=on]`, ms, touch);
+const holdApply = n => hold(`${card(n)} [data-s=apply]`);
 let failed = 0;
 function check(name, ok, detail = '') { console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${ok ? '' : ' :: ' + detail}`); if (!ok) failed++; }
 async function until(fn, ms = 6000) { const end = Date.now() + ms; let v; while (Date.now() < end) { if (v = await fn()) return v; await sleep(200); } return v; }
 
 try {
   await cmd('Page.enable'); await cmd('Runtime.enable');
+  await cmd('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
   await cmd('Page.navigate', { url: UI + '/' });
   check('three output cards', await until(() => ev('document.querySelectorAll(".card").length === 3')));
   check('no alert bar before any alert', await ev('getComputedStyle(document.getElementById("alert")).display === "none"'));
@@ -79,7 +103,12 @@ try {
 
   // Output on: watts, mode badge, CC alert, totals.
   await type('#v1', '4'); await click(`${card(1)} [data-b=apply]`); await until(async () => /read back/.test(await msg()));
-  await click(`${card(1)} [data-b=toggle]`);
+  await click(`${card(1)} [data-b=toggle]`);  // hidden while off: a click must not turn it on
+  await sleep(600);
+  check('a click cannot turn an output on', (await text(`${card(1)} .status`)).includes('Off'), await text(`${card(1)} .status`));
+  await holdOn(1, 400); await sleep(600);
+  check('letting go early does nothing', (await text(`${card(1)} .status`)).includes('Off'), await text(`${card(1)} .status`));
+  await holdOn(1);
   check('output on, CV badge', await until(async () => (await text(`${card(1)} .status`)).includes('On') && (await text(`${card(1)} .mode`)) === 'CV'));
   check('watts line', /W$/.test((await text(`${card(1)} .meas`)).trim()));
   await fake({ modes: [1, null, null] });
@@ -127,20 +156,22 @@ try {
 
   // Pending label: shown at once, then replaced by the confirmed state; cleared on refusal.
   await fake({ delay: { 'OUTP ON,(@1)': 1.5 } });
-  await click(`${card(1)} [data-b=toggle]`); await sleep(300);
-  check('pending label while switching', (await text(`${card(1)} [data-b=toggle]`)) === 'Turning on…', await text(`${card(1)} [data-b=toggle]`));
+  await holdOn(1); await sleep(300);
+  check('pending label while switching', (await text(`${card(1)} [data-s=on] .label`)) === 'Turning on…',
+    await text(`${card(1)} [data-s=on] .label`));
   check('confirmed after', await until(async () => (await text(`${card(1)} [data-b=toggle]`)) === 'Turn off output 1'));
   await fake({ delay: {} });
   await ev(`document.querySelector('${card(2)} details:last-of-type').open = true`);
   await type('#capv2', '1'); await click('#covp2'); await click(`${card(2)} [data-b=caps]`);
   await until(async () => /Limits for output 2/.test(await msg()));
-  await click(`${card(2)} [data-b=toggle]`);
+  await holdOn(2, 1300, true);  // by touch
   check('refused switch explains', /above your 1 V limit/.test(await until(async () => /limit/.test(await msg()) && msg())), await msg());
-  check('label restored after refusal', (await text(`${card(2)} [data-b=toggle]`)) === 'Turn on output 2', await text(`${card(2)} [data-b=toggle]`));
+  check('label restored after refusal', (await text(`${card(2)} [data-s=on] .label`)) === 'Hold to turn on output 2',
+    await text(`${card(2)} [data-s=on] .label`));
   await type('#capv2', ''); await click(`${card(2)} [data-b=caps]`); await until(async () => /Limits for output 2/.test(await msg()));
 
   // Response time: click to confirmed state on the page.
-  const t0 = Date.now(); await click(`${card(3)} [data-b=toggle]`);
+  const t0 = Date.now(); await holdOn(3);
   await until(async () => (await text(`${card(3)} .status`)).includes('On'), 3000);
   const ms = Date.now() - t0; check(`switch shows on the page in ${ms} ms`, ms < 1500, ms);
   await click(`${card(3)} [data-b=toggle]`); await until(async () => (await text(`${card(3)} .status`)).includes('Off'));
@@ -157,12 +188,24 @@ try {
   await fake({ rise: [0, 0, 0], on: [0, 0, 0] });
   await until(async () => (await text(`${card(3)} .status`)).includes('Off'));
 
-  // Live change asks first, naming what will change.
-  await click(`${card(1)} [data-b=toggle]`); await until(async () => (await text(`${card(1)} .status`)).includes('On'));
+  // Live change: Apply (or Enter) only points at the hold button, which shows what will change.
+  await holdOn(1); await until(async () => (await text(`${card(1)} .status`)).includes('On'));
   const before = dialogs.length;
-  await type('#v1', '3.5'); await click(`${card(1)} [data-b=apply]`);
-  check('live apply asks first', await until(async () => dialogs.length > before && /Output 1 is on\. Set output 1: voltage 3\.5 V/.test(dialogs.at(-1))),
-    dialogs.at(-1));
+  await type('#v1', '3.5');
+  check('live change listed by the hold button', (await text(`${card(1)} [data-f=changes]`)) === 'Will set voltage 3.5 V',
+    await text(`${card(1)} [data-f=changes]`));
+  await ev(`document.getElementById('v1').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`);
+  check('Enter on a live output does not send', /press and hold/.test(await msg()) && (await ev('document.getElementById("v1").classList.contains("dirty")')),
+    await msg());
+  await holdApply(1);
+  check('holding applies live', await until(async () => /read back/.test(await msg())) && dialogs.length === before, await msg());
+  await type('#v1', '3.6');
+  await ev(`document.querySelector('${card(1)} [data-s=apply]').focus()`);
+  await cmd('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  await sleep(1100);
+  await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  check('holding Enter applies', await until(async () => /read back/.test(await msg()) && (await ev('document.getElementById("v1").value')) === '3.600'),
+    await msg());
   await click(`${card(1)} [data-b=toggle]`); await until(async () => (await text(`${card(1)} .status`)).includes('Off'));
 
   // A preset called "constructor" is new, not a replacement.
@@ -176,7 +219,7 @@ try {
   check('success message expires', (await msg()) === '', await msg());
 
   // All off.
-  await click(`${card(3)} [data-b=toggle]`); await until(async () => (await text(`${card(3)} .status`)).includes('On'));
+  await holdOn(3); await until(async () => (await text(`${card(3)} .status`)).includes('On'));
   await click('#alloff'); check('all off', await until(async () => /All outputs are off/.test(await msg())), await msg());
   if (process.argv[2]) { await ev('document.querySelectorAll("details").forEach(d => d.open = true)'); await sleep(1200);
     const s = await cmd('Page.captureScreenshot', { captureBeyondViewport: true }); writeFileSync(process.argv[2], Buffer.from(s.data, 'base64')); }

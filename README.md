@@ -61,7 +61,9 @@ The page checks every change before sending it, then reads it back:
 
 - Values must be in the supply's own range, under your limits, and a voltage can't be set above the
   over-voltage limit.
-- Changing an output that is on asks first, and says what will change.
+- Turning an output on, and changing one that is on, take a one-second press and hold: the button
+  fills while you hold it and acts only when full (Enter or Space work too). The page shows what will
+  change. Turning off is a single click.
 - **ALL OFF** goes ahead of everything else. It sends OFF before anything else, even on a fresh
   connection, then checks the outputs really dropped. Anything sent before ALL OFF, by you or a
   running ramp or sequence, can no longer take effect after it.
