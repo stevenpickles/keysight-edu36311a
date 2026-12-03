@@ -21,6 +21,7 @@ class Fake(socketserver.ThreadingTCPServer):
         self.panel = "REM"
         self.idn = "Keysight Technologies,EDU36311A,FAKE,1"
         self.pon = "RST"
+        self.load = [0.0] * 3    # resistor across each output, ohms (0: nothing connected)
         self.modes = [None] * 3  # force an ISUM condition value
         self.ctrip = [0] * 3
         self.pending = [0.0] * 3  # time a delayed turn-off ends (output reads off but still regulates)
@@ -44,7 +45,8 @@ class Fake(socketserver.ThreadingTCPServer):
                  "CURR? MAX,(@1:3)": lambda: fmt([5.15, 1.03, 1.03]),
                  "MEAS:VOLT? (@1:3)": lambda: fmt([v if (o or p > time.time()) and not (t or ct) else 0
                                                    for v, o, p, t, ct in zip(self.v, self.on, self.pending, self.trip, self.ctrip)]),
-                 "MEAS:CURR? (@1:3)": lambda: fmt([0, 0, 0]),
+                 "MEAS:CURR? (@1:3)": lambda: fmt([min(v / r, i) if r and o and not (t or ct) else 0  # V/R, up to the limit
+                                                   for v, i, r, o, t, ct in zip(self.v, self.i, self.load, self.on, self.trip, self.ctrip)]),
                  "VOLT:PROT? (@1:3)": lambda: fmt(self.ovp),
                  "OUTP:DEL:FALL? (@1:3)": lambda: fmt(self.fall),
                  "VOLT:PROT? MIN,(@1:3)": lambda: fmt([.5, 1.5, 1.5]),
