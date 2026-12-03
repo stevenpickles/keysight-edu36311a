@@ -707,6 +707,16 @@ class Tests(unittest.TestCase):
             app.post("/api/output", {"ch": 1, "on": True, "gen": seen})
         self.assertEqual(self.fake.on, [0, 0, 0])
 
+    def test_power_on_acknowledgement(self):
+        self.fake.pon = "RCL0"
+        app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name)); app.sampler.cycle()
+        self.assertIsNone(app.state()["pon_ok"])
+        with self.assertRaisesRegex(Refused, "changed"):
+            app.post("/api/pon/ok", {"pon": "RCL4"})  # the page saw something else
+        app.post("/api/pon/ok", {"pon": "RCL0"})
+        self.assertEqual(App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name)).settings.data["pon_ok"], "RCL0")
+        self.assertEqual(self.fake.pon, "RCL0")  # the supply itself is not changed
+
 
 if __name__ == "__main__":
     unittest.main()

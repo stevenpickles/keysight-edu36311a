@@ -36,10 +36,12 @@ class App:
         self.sampler = Sampler(self.supply, home / "logs")
         self.presets = Store(home / "presets.json")
         self.sequences = Store(home / "sequences.json")
+        self.settings = Store(home / "settings.json")  # page settings, e.g. an acknowledged power-up state
         self.runner = Runner(self.supply)
 
     def state(self):
-        return {**self.sampler.view(), "version": VERSION, "presets": self.presets.data,
+        return {**self.sampler.view(), "version": VERSION, "pon_ok": self.settings.data.get("pon_ok"),
+                "presets": self.presets.data,
                 "sequences": self.sequences.data, "job": self.runner.info}
 
     def fresh(self, result):
@@ -51,6 +53,13 @@ class App:
 
     def apply_preset(self, r):
         return self.supply.apply(preset_changes(self.presets.get(r.get("name"))), r.get("live", False))
+
+    def ack_power_on(self, r):
+        """Remember that the owner checked this power-up state (it comes back if the setting changes)."""
+        pon = r.get("pon")
+        if pon != self.supply.pon or pon in (None, "RST"):
+            raise Refused("The power-up setting has changed; check it again")
+        return self.settings.save("pon_ok", pon, True)
 
     def save_sequence(self, r):
         parse_steps(r.get("steps"))
@@ -103,6 +112,7 @@ class App:
             "limits": lambda: self.set_limits(r),
             "panel": lambda: s.set_panel(r.get("mode")),
             "pon": s.set_power_on_reset,
+            "pon/ok": lambda: self.ack_power_on(r),
             "stats/reset": self.sampler.reset_stats,
             "preset/save": lambda: self.presets.save(r.get("name"), preset_of(self.sampler.view()), r.get("overwrite")),
             "sequence/save": lambda: self.save_sequence(r),

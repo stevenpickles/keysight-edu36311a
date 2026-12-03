@@ -16,5 +16,6 @@ First release.
 - Presets, ramps and timed sequences (saved by name).
 - Tracking, beeper, front panel mode (local, remote, fully locked).
 - Per-output voltage and current limits, optionally backed by the supply's over-voltage limit.
-- Warning when the supply is set to power up in a saved state, with a one-click fix.
+- One-time check when the supply is set to power up in a saved state: acknowledge it, or switch to
+  the reset state.
 - Colours taken from the supply's own screen; Ioskeley Mono type.

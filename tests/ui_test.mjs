@@ -49,8 +49,13 @@ try {
   await fake({ pon: 'RCL3' });  // seen at the next connect
   await fake({ drop_on: 'OUTP? (@1:3);:VOLT? (@1:3);:CURR? (@1:3);:VOLT:PROT:TRIP? (@1:3);:CURR:PROT:TRIP? (@1:3);:STAT:QUES:INST:ISUM1:COND?;:STAT:QUES:INST:ISUM2:COND?;:STAT:QUES:INST:ISUM3:COND?;:OUTP:TRAC?' });
   check('power-up warning shown', await until(async () => (await ev('getComputedStyle(document.getElementById("ponwarn")).display !== "none"')) && /3/.test(await text('#pon')), 8000));
+  await click('#ponok');
+  check('power-up state acknowledged', await until(async () => await ev('getComputedStyle(document.getElementById("ponwarn")).display === "none"'), 8000));
+  await fake({ pon: 'RCL5' });  // a different saved state: the warning must come back
+  await fake({ drop_on: 'OUTP? (@1:3);:VOLT? (@1:3);:CURR? (@1:3);:VOLT:PROT:TRIP? (@1:3);:CURR:PROT:TRIP? (@1:3);:STAT:QUES:INST:ISUM1:COND?;:STAT:QUES:INST:ISUM2:COND?;:STAT:QUES:INST:ISUM3:COND?;:OUTP:TRAC?' });
+  check('warning returns when the setting changes', await until(async () => (await ev('getComputedStyle(document.getElementById("ponwarn")).display !== "none"')) && /5/.test(await text('#pon')), 8000));
   await click('#ponfix');
-  check('power-up fixed to all off', await until(async () => await ev('getComputedStyle(document.getElementById("ponwarn")).display === "none"'), 8000));
+  check('reset defaults at power-up', await until(async () => await ev('getComputedStyle(document.getElementById("ponwarn")).display === "none"'), 8000));
   await fake({ errors: ['-113,"Undefined header"'] });
   check('supply error listed, not alarmed', await until(async () => /reported an error: -113/.test(await text('#events')), 6000)
     && await ev('getComputedStyle(document.getElementById("alert")).display === "none"'));

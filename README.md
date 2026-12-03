@@ -28,8 +28,8 @@ library: nothing to install besides Python.
   queue are listed too.
 - **Automation:** presets, ramps (voltage or current over time) and timed sequences, saved by name.
 - **Supply settings:** tracking (outputs 2 and 3 follow each other), beeper, front panel mode (local,
-  remote, or every key locked), and a warning if the supply is set to power up in a saved state, which
-  can switch outputs on by itself.
+  remote, or every key locked), and a one-time check if the supply is set to power up in a saved
+  state, since one with an output on would switch it on by itself.
 
 ## Requirements
 
@@ -78,9 +78,10 @@ Know these limits:
 - **Turn-off delays:** with one set, the supply reports an output as off at once but keeps it powered
   until the delay ends. The page shows "Turning off" until then. ALL OFF holds such an output at
   0 V and restores its voltage setting afterwards.
-- **Power-up state:** if the supply is set to restore a saved state at power-up, outputs can come on
-  when it is switched on, with or without this page. The page warns about this and can set it back
-  to the default (all outputs off).
+- **Power-up state:** if the supply is set to restore a saved state at power-up, an output that is on
+  in that state comes on when the supply is switched on, with or without this page. The page can't see
+  inside saved states, so it asks once: confirm that the state has its outputs off (the warning then
+  stays away unless the setting changes), or switch the supply to its reset state at power-up.
 - Other programs using the supply at the same time can interrupt its replies; the page then shows
   "not responding" for a moment and reconnects.
 

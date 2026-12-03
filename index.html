@@ -79,8 +79,9 @@
 </head>
 <body>
 <header><div><h1>EDU36311A power supply <small id="version"></small></h1><div id="idn">Connecting…</div></div><button id="alloff">ALL OFF</button></header>
-<div id="ponwarn" class="warn" hidden><span>At power-up this supply restores saved state <b id="pon"></b>, which can switch outputs on by itself.</span>
-  <button id="ponfix">Power up with all outputs off</button></div>
+<div id="ponwarn" class="warn" hidden><span>At power-up this supply restores saved state <b id="pon"></b>. If that state has an
+  output on, the output comes on when the supply is switched on. This page cannot see inside the saved state.</span>
+  <button id="ponok">Outputs are off in that state</button><button id="ponfix">Use reset defaults instead</button></div>
 <div id="alert" role="alert" hidden><span id="alerttext"></span><button id="alertok">Dismiss</button></div>
 <p id="msg" role="status"></p>
 <div id="job" hidden><span id="jobtext"></span> <button id="jobstop" style="width:auto">Stop</button>
@@ -328,8 +329,11 @@ $('sound').onchange = () => localStorage.setItem('sound', $('sound').checked ? '
 $('notify').onclick = async () => { $('notify').textContent = await Notification.requestPermission() === 'granted'
   ? 'Desktop notifications on' : 'Notifications blocked by the browser'; };
 $('alertok').onclick = () => { $('alert').hidden = true; };
-$('ponfix').onclick = () => ask(true, 'Change the supply so it always powers up with every output off? This is stored in the supply.',
-  () => call('/api/pon', {}), 'The supply now powers up with all outputs off.');
+$('ponfix').onclick = () => ask(true, 'Change the supply to power up in its reset state (all outputs off, default settings) '
+  + 'instead of saved state ' + (last.pon ?? '').replace('RCL', '') + '? This is stored in the supply.',
+  () => call('/api/pon', {}), 'The supply now powers up in its reset state, with all outputs off.');
+$('ponok').onclick = () => ask(false, '', () => call('/api/pon/ok', { pon: last.pon }),
+  'Noted. The warning comes back only if the power-up setting changes.');
 function beep() {
   try { audio ??= new AudioContext(); const o = audio.createOscillator(), g = audio.createGain();
     o.frequency.value = 880; g.gain.value = 0.15; o.connect(g).connect(audio.destination); o.start(); o.stop(audio.currentTime + 0.25); } catch {}
@@ -420,9 +424,9 @@ function renderTools() {
   for (const [id, mode] of [['ploc', 'LOC'], ['prem', 'REM'], ['prwl', 'RWL']]) if (last.panel === mode) $(id).disabled = true;
   $('since').textContent = 'since ' + new Date(last.stats_since * 1000).toLocaleTimeString();
   $('version').textContent = 'v' + last.version;
-  $('ponwarn').hidden = !last.pon || last.pon === 'RST';
+  $('ponwarn').hidden = !last.pon || last.pon === 'RST' || last.pon === last.pon_ok;
   $('pon').textContent = (last.pon ?? '').replace('RCL', '');
-  $('ponfix').disabled = busy || offline;
+  $('ponfix').disabled = $('ponok').disabled = busy || offline;
   alerts(last.events);
   $('job').hidden = !last.job.running && !last.job.text;
   $('jobtext').textContent = (last.job.running ? 'Running: ' : 'Last run: ') + last.job.text;
