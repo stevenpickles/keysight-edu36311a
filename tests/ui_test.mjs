@@ -64,6 +64,8 @@ async function until(fn, ms = 6000) { const end = Date.now() + ms; let v; while 
 
 try {
   await cmd('Page.enable'); await cmd('Runtime.enable');
+  // A headless browser can treat the page as hidden and pause frames, and touch input waits for a frame.
+  await cmd('Page.bringToFront'); await cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
   await cmd('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
   await cmd('Page.navigate', { url: UI + '/' });
   check('three output cards', await until(() => ev('document.querySelectorAll(".card").length === 3')));
@@ -109,7 +111,7 @@ try {
   await holdOn(1, 400); await sleep(600);
   check('letting go early does nothing', (await text(`${card(1)} .status`)).includes('Off'), await text(`${card(1)} .status`));
   await holdOn(1);
-  check('output on, CV badge', await until(async () => (await text(`${card(1)} .status`)).includes('On') && (await text(`${card(1)} .mode`)) === 'CV'));
+  check('output on, CV badge', await until(async () => (await text(`${card(1)} .status`)).includes('ON') && (await text(`${card(1)} .mode`)) === 'CV'));
   check('watts line', /W$/.test((await text(`${card(1)} .meas`)).trim()));
   await fake({ modes: [1, null, null] });
   check('CC alert banner', /current limit/.test(await until(async () => (await ev('getComputedStyle(document.getElementById("alert")).display !== "none"')) && text('#alerttext'))));
@@ -172,7 +174,7 @@ try {
 
   // Response time: click to confirmed state on the page.
   const t0 = Date.now(); await holdOn(3);
-  await until(async () => (await text(`${card(3)} .status`)).includes('On'), 3000);
+  await until(async () => (await text(`${card(3)} .status`)).includes('ON'), 3000);
   const ms = Date.now() - t0; check(`switch shows on the page in ${ms} ms`, ms < 1500, ms);
   await click(`${card(3)} [data-b=toggle]`); await until(async () => (await text(`${card(3)} .status`)).includes('Off'));
 
@@ -182,14 +184,14 @@ try {
   await until(async () => (await text(`${card(1)} .status`)).includes('TRIPPED'));
   click(`${card(1)} [data-b=clear]`);  // not awaited: about 4 s
   await sleep(600); await fake({ on: [0, 0, 1] });
-  check('updates while an action is pending', await until(async () => (await text(`${card(3)} .status`)).includes('On'), 2500),
+  check('updates while an action is pending', await until(async () => (await text(`${card(3)} .status`)).includes('ON'), 2500),
     await text(`${card(3)} .status`));
   await until(async () => /cleared/.test(await msg()), 9000);
   await fake({ rise: [0, 0, 0], on: [0, 0, 0] });
   await until(async () => (await text(`${card(3)} .status`)).includes('Off'));
 
   // Live change: Apply (or Enter) only points at the hold button, which shows what will change.
-  await holdOn(1); await until(async () => (await text(`${card(1)} .status`)).includes('On'));
+  await holdOn(1); await until(async () => (await text(`${card(1)} .status`)).includes('ON'));
   const before = dialogs.length;
   await type('#v1', '3.5');
   check('live change listed by the hold button', (await text(`${card(1)} [data-f=changes]`)) === 'Will set voltage 3.5 V',
@@ -219,7 +221,7 @@ try {
   check('success message expires', (await msg()) === '', await msg());
 
   // All off.
-  await holdOn(3); await until(async () => (await text(`${card(3)} .status`)).includes('On'));
+  await holdOn(3); await until(async () => (await text(`${card(3)} .status`)).includes('ON'));
   await click('#alloff'); check('all off', await until(async () => /All outputs are off/.test(await msg())), await msg());
   if (process.argv[2]) { await ev('document.querySelectorAll("details").forEach(d => d.open = true)'); await sleep(1200);
     const s = await cmd('Page.captureScreenshot', { captureBeyondViewport: true }); writeFileSync(process.argv[2], Buffer.from(s.data, 'base64')); }

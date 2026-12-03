@@ -27,9 +27,13 @@
   #channels { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
   #channels.stale .meas, #channels.stale dl { opacity: .45; }
   .card { --acc: var(--dimc); background: var(--body); border: 4px solid var(--acc); border-radius: 12px; padding: 0 16px 16px; }
-  .card:focus-within { --acc: var(--hi); }
-  /* A live output: its card lifts toward its own colour, as a second signal next to the On badge. */
-  .card.on { background: color-mix(in srgb, var(--body) 62%, var(--dimc)); }
+  /* The card being edited gets a white outline. Its border keeps its colour, since a bright border means on. */
+  .card:focus-within { outline: 2px dashed #fff; outline-offset: 4px; }
+  /* A live output: bright border and header in its own colour, a glow, a lifted background, and a solid ON badge,
+     so on and off can be told apart across the room. */
+  .card { transition: background-color .15s, box-shadow .15s; }
+  .card.on { --acc: var(--hi); background: color-mix(in srgb, var(--body) 62%, var(--dimc));
+    box-shadow: 0 0 0 2px var(--hi), 0 0 28px 4px color-mix(in srgb, var(--hi) 55%, transparent); }
   /* Hold to confirm: the button fills from left to right while pressed; it acts only when full. */
   .hold { position: relative; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none;
     -webkit-touch-callout: none; border: 2px solid var(--hi); }
@@ -39,6 +43,8 @@
   .head { display: flex; justify-content: space-between; align-items: center; font-weight: 700; font-size: 17px;
     margin: 0 -16px; background: var(--acc); color: #000; padding: 6px 12px; }
   .status { border: 1px solid #000; border-radius: 5px; padding: 0 8px; }
+  .card.on .status { background: #000; color: var(--hi); padding: 0 12px; letter-spacing: .08em; }
+  .status.trip { background: var(--bad); color: #000; border-color: var(--bad); }
   .meas { color: var(--off); } .card.on .meas { color: #fff; }
   .meas { font-size: 34px; font-weight: 600; line-height: 1.2; margin: 10px 0 14px; white-space: pre; }
   .row { display: grid; grid-template-columns: 10ch 1fr 2ch; gap: 8px; align-items: center; margin-bottom: 8px; }
@@ -212,16 +218,17 @@ const HOLD_MS = 1000;
 function holdButton(btn, onDone) {
   btn.innerHTML = '<span class="fill"></span><span class="label"></span>';
   const fill = btn.querySelector('.fill');
-  let t0 = null, frame = null;
-  const stop = () => { t0 = null; cancelAnimationFrame(frame); fill.style.width = '0'; };
-  const step = () => {
-    const f = Math.min(1, (performance.now() - t0) / HOLD_MS);
-    fill.style.width = `${f * 100}%`;
-    if (f < 1) { frame = requestAnimationFrame(step); return; }
-    stop();
-    if (!btn.disabled) onDone();
+  // A timer decides when the hold is done and a CSS transition draws the fill, so the hold does not depend on
+  // animation frames, which a browser pauses when it thinks the page is hidden.
+  let t0 = null, timer = null;
+  const stop = () => { t0 = null; clearTimeout(timer); fill.style.transition = 'none'; fill.style.width = '0'; };
+  const start = () => {
+    if (btn.disabled || t0 !== null) return;
+    t0 = performance.now();
+    fill.style.transition = 'none'; fill.style.width = '0'; void fill.offsetWidth;  // restart the fill from empty
+    fill.style.transition = `width ${HOLD_MS}ms linear`; fill.style.width = '100%';
+    timer = setTimeout(() => { stop(); if (!btn.disabled) onDone(); }, HOLD_MS);
   };
-  const start = () => { if (btn.disabled || t0 !== null) return; t0 = performance.now(); frame = requestAnimationFrame(step); };
   btn.addEventListener('pointerdown', e => {
     if (e.button !== 0) return;
     e.preventDefault(); btn.focus(); btn.setPointerCapture(e.pointerId); start();
@@ -506,7 +513,8 @@ function render() {
     const f = (k, v) => el.querySelector(`[data-f=${k}]`).textContent = v;
     el.classList.toggle('on', liveNow(c) && !offline && !(c.ovp_trip || c.ocp_trip));
     const tripped = c.ovp_trip || c.ocp_trip;  // the supply still reports a tripped output as on
-    el.querySelector('.status').textContent = offline ? '? Unknown' : tripped ? '▲ TRIPPED' : c.on ? '● On'
+    el.querySelector('.status').classList.toggle('trip', !!tripped && !offline);
+    el.querySelector('.status').textContent = offline ? '? Unknown' : tripped ? '▲ TRIPPED' : c.on ? '● ON'
       : regulating(c) ? '◐ Turning off' : '○ Off';
     el.querySelector('.meas').textContent = c.meas_v.toFixed(3).padStart(7) + ' V\n' + c.meas_i.toFixed(4).padStart(7) + ' A\n'
       + (c.meas_v * c.meas_i).toFixed(3).padStart(7) + ' W';
