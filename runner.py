@@ -18,6 +18,11 @@ def ovp_for(cap, lo, hi):
     return min(hi, max(lo, math.ceil(round((cap + max(0.2, cap * 0.05)) * 100, 6)) / 100))
 
 
+def live_on(c):
+    """On and not tripped: the supply still reports a tripped output as on."""
+    return c["on"] and not (c["ovp_trip"] or c["ocp_trip"])
+
+
 def new_stats():
     return [{"ah": 0.0, "wh": 0.0, "v": None, "i": None, "w": None} for _ in range(3)]
 
@@ -49,6 +54,8 @@ class Sampler(threading.Thread):
         self.events, self.event_id, self.event_last = deque(maxlen=200), 0, {}
         self.prev_pair = None  # previous valid measurement: (time, state)
         self.all_at = 0.0      # when every output was last measured
+        self.watch_until = {}  # output -> time: keep measuring it after it turns off
+        self.on_since, self.cc_since, self.cc_told = {}, {}, set()
         supply.on_snapshot = self.publish_write
 
     def run(self):
@@ -82,7 +89,10 @@ class Sampler(threading.Thread):
                 self.step("slow")
             before = self.step("status")
             # Measuring loads the supply, so measure only outputs that are on, and all of them now and then.
-            chans = [c["ch"] for c in before["channels"] if c["on"]]
+            now = time.monotonic()
+            # Also outputs still regulating after "off" (a turn-off delay), and ones just switched off.
+            chans = [c["ch"] for c in before["channels"]
+                     if c["on"] or c["mode"] in (1, 2) or self.watch_until.get(c["ch"], 0) > now]
             if time.monotonic() - self.all_at > self.ALL_EVERY or self.latest["v"] is None:
                 chans, self.all_at = [1, 2, 3], time.monotonic()
             if chans:
@@ -108,11 +118,13 @@ class Sampler(threading.Thread):
             if kind == "status" and cur is not None:
                 self._events(cur, snap)
 
-    def publish_write(self, status, slow):
+    def publish_write(self, status, slow, volts=None):
         """Readings taken inside a write's lock hold (called by Supply)."""
         self.publish("status", status)
         if slow is not None:
             self.publish("slow", slow)
+        if volts is not None:
+            self.publish("v", volts)
 
     def _event(self, t, ch, kind, text):
         # CC/CV can flap; one event per output and kind every 5 s. Trips always count.
@@ -122,16 +134,34 @@ class Sampler(threading.Thread):
         self.event_id += 1
         self.events.append({"id": self.event_id, "t": round(t, 2), "ch": ch, "kind": kind, "text": text})
 
+    CC_HOLD = 1.0  # seconds in CC (and since switching on) before it counts as an alert
+
     def _events(self, prev, now):
         t = now["t"]
         for p, c in zip(prev["channels"], now["channels"]):
+            ch = c["ch"]
             for k, name in (("ovp_trip", "over-voltage"), ("ocp_trip", "over-current")):
                 if c[k] and not p[k]:
-                    self._event(t, c["ch"], "trip", f"Output {c['ch']} tripped: {name} protection")
-            if c["on"] and c["mode"] == 1 and (p["mode"] != 1 or not p["on"]):
-                self._event(t, c["ch"], "cc", f"Output {c['ch']} is at its current limit (CC)")
-            if c["on"] and c["mode"] == 2 and p["on"] and p["mode"] == 1:
-                self._event(t, c["ch"], "info", f"Output {c['ch']} is back in CV")
+                    self._event(t, ch, "trip", f"Output {ch} tripped: {name} protection")
+            live, was = live_on(c), live_on(p)
+            if was and not live:
+                self.watch_until[ch] = time.monotonic() + 5  # measure it while it discharges
+            if live and not was:
+                self.on_since[ch] = t
+            # Charging the output capacitors puts an output briefly in CC when it switches on,
+            # so CC counts only once it has lasted a second, a second or more after switching on.
+            if live and c["mode"] == 1:
+                self.cc_since.setdefault(ch, t)
+                if ch not in self.cc_told and t - self.cc_since[ch] >= self.CC_HOLD \
+                        and t - self.on_since.get(ch, 0) >= self.CC_HOLD:
+                    self.cc_told.add(ch)
+                    self._event(t, ch, "cc", f"Output {ch} is at its current limit (CC)")
+            else:
+                self.cc_since.pop(ch, None)
+                if ch in self.cc_told:
+                    self.cc_told.discard(ch)
+                    if live and c["mode"] == 2:
+                        self._event(t, ch, "info", f"Output {ch} is back in CV")
             if c["mode"] == 3 and p["mode"] != 3:
                 self._event(t, c["ch"], "trip", f"Output {c['ch']} reports a hardware fault")
 
@@ -153,10 +183,10 @@ class Sampler(threading.Thread):
         for c in s["channels"]:
             n, st = c["ch"] - 1, self.stats[c["ch"] - 1]
             w = c["meas_v"] * c["meas_i"]
-            if c["on"]:
+            if live_on(c):
                 for k, x in (("v", c["meas_v"]), ("i", c["meas_i"]), ("w", w)):
                     st[k] = [x, x] if st[k] is None else [min(st[k][0], x), max(st[k][1], x)]
-                if prev and prev["channels"][n]["on"] and now - prev_t <= 5:  # skip gaps
+                if prev and live_on(prev["channels"][n]) and now - prev_t <= 5:  # skip gaps
                     p = prev["channels"][n]
                     hours = (now - prev_t) / 3600
                     st["ah"] += (c["meas_i"] + p["meas_i"]) / 2 * hours
@@ -191,10 +221,21 @@ class Sampler(threading.Thread):
         with self.log_lock:
             if self.log_file:
                 raise Refused("Already logging")
-            self.log_dir.mkdir(exist_ok=True)
-            self.log_path = self.log_dir / f"edu36311a-{datetime.now():%Y%m%d-%H%M%S}.csv"
-            self.log_file = self.log_path.open("x", newline="", encoding="utf-8")
-            self.log_error = ""
+            try:
+                self.log_dir.mkdir(exist_ok=True)
+                stem = f"edu36311a-{datetime.now():%Y%m%d-%H%M%S}"
+                for n in range(100):
+                    path = self.log_dir / (stem + (f"-{n}" if n else "") + ".csv")
+                    try:
+                        f = path.open("x", newline="", encoding="utf-8")
+                        break
+                    except FileExistsError:
+                        continue
+                else:
+                    raise Refused("Could not choose a new log file name")
+            except OSError as e:
+                raise Refused(f"Could not start the log: {e}") from None
+            self.log_file, self.log_path, self.log_error = f, path, ""
             csv.writer(self.log_file).writerow(
                 ["time"] + [f"{k}{c}" for c in (1, 2, 3) for k in ("on", "set_v", "set_i", "v", "i")])
             return {"file": self.log_path.name}

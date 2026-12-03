@@ -82,3 +82,32 @@ Found while building:
   sees the identity string.
 - ALL OFF sends OFF at once, but its reply waits up to 1.5 s for outputs to fall below 0.5 V; with no
   load connected that discharge is slow.
+
+## Adversarial review (2026-12-02, Fable) and fixes
+Fable found no way to turn an output on or raise a value past the checks. Fixed, each with a test that
+fails on the old code:
+- ALL OFF sends `OUTP:DEL:FALL 0` and `OUTP OFF` as its first bytes, even on a fresh connection, before
+  any query (it used to need *IDN?, 8 range queries and a delay query first). Delays are restored from
+  the newest settings reading.
+- A write cancelled by ALL OFF stops querying at once (cancellation points in validation; no snapshot).
+- Unexpected bytes before a query close the link instead of being read as the answer; strict 0/1 and
+  error-queue replies; ALL OFF fails as "not confirmed" if its own status read fails.
+- Several outputs in one change: all OVP raises first, then currents, voltages, OVP lowers (with tracking,
+  output 2's voltage moves output 3, whose OVP must already be up).
+- Concurrent ALL OFFs keep readers waiting until the last one ends; limits file has a lock and each writer
+  its own temp file; log start can't show a file that failed to open.
+- HTTP: frame-ancestors 'none' and X-Frame-Options DENY (clickjacking); every bad request gets an answer
+  (huge numbers, deep JSON, bad `since`).
+- Page: keeps polling during actions; every request has a time limit; shows "no update for N s" when
+  stale; messages expire; live or hidden changes ask first, naming the values; own-property preset names.
+- Totals ignore tripped outputs (they still read "on").
+- CC alerts need 1 s in CC and 1 s since switching on (charging the output caps causes a brief CC).
+
+Found on the supply while fixing (firmware K-01.03.03):
+- With a turn-off delay, OUTP? reads 0 at once while the output keeps regulating (ISUM reads CV) until
+  the delay ends. The page shows "Turning off", measures it, and counts it as live.
+- Neither FALL 0 + OFF nor a second OFF cuts a running turn-off delay short. VOLT 0 does (ON then OFF
+  also does, but sends ON, so it is not used). ALL OFF holds such outputs at 0 V and restores their
+  voltage setting once they report off, unless the setting was changed meanwhile.
+Not changed: a request sent just before ALL OFF but handled just after it can still run (ms window);
+alerts lag in background tabs (browser timer throttling).

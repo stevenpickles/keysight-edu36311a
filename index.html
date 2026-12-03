@@ -124,17 +124,22 @@ function parseValue(text, unit) {
     : u === 'm' + unit || u === 'm' + unit.toLowerCase() ? 0.001 : null;
   return scale === null ? null : Number(m[1]) * scale;
 }
-async function call(path, body) {
+async function call(path, body, ms = body === undefined ? 4000 : 30000) {
   let r;
   try {
-    r = await fetch(path, body === undefined ? undefined
-      : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  } catch { throw Object.assign(new Error('The local server is not running.'), { down: true }); }
+    r = await fetch(path, { signal: AbortSignal.timeout(ms), ...(body === undefined ? {}
+      : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
+  } catch (e) {
+    throw Object.assign(new Error(e.name === 'TimeoutError' ? 'The server did not answer in time; the result is unknown.'
+      : 'The local server is not running.'), { down: true });
+  }
   const j = await r.json();
   if (!r.ok) throw Object.assign(new Error(j.error), { status: r.status, down: r.status === 502 });
   return j;
 }
+function say(text, bad = false) { notice = { text, bad, at: Date.now() }; }
 function show() {
+  if (notice && Date.now() - (notice.at ?? 0) > (notice.bad ? 30000 : 6000)) notice = null;
   const bad = linkError || (notice && notice.bad);
   $('msg').textContent = linkError || (notice ? notice.text : '');
   $('msg').className = bad ? 'bad' : 'good';
@@ -165,7 +170,9 @@ function card(ch) {
   const b = n => el.querySelector(`[data-b=${n}]`);
   b('toggle').onclick = () => { const on = !last.channels[ch - 1].on;
     pending[ch] = on ? 'Turning on…' : 'Turning off…';
-    act(() => call('/api/output', { ch, on }), `Output ${ch} turned ${on ? 'on' : 'off'}.`); };
+    act(() => call('/api/output', { ch, on }), r => r.fall_delay > 0
+      ? `Output ${ch} turns off after its ${r.fall_delay} s off delay; it is live until then.`
+      : `Output ${ch} turned ${on ? 'on' : 'off'}.`); };
   b('clear').onclick = () => act(() => call('/api/clear', { ch }), `Output ${ch} trip cleared; it is off.`);
   el.querySelector('[data-ocp]').onchange = e => { e.target.classList.add('dirty'); render(); };
   b('apply').onclick = () => apply(ch, el);
@@ -189,21 +196,30 @@ function read(el, sel, blank) {  // -> {v?, i?} of edited fields, or null if one
     const x = empty ? null : parseValue(inp.value, F[k][1]);
     if (x === null && !empty) {
       inp.setAttribute('aria-invalid', 'true');
-      notice = { bad: true, text: `“${inp.value}” is not a valid ${F[k][0].toLowerCase()}. Try 3.3 or ${F[k][1] === 'V' ? '500mV' : F[k][1] === 'A' ? '500mA' : '0.5'}.` };
+      notice = { at: Date.now(), bad: true, text: `“${inp.value}” is not a valid ${F[k][0].toLowerCase()}. Try 3.3 or ${F[k][1] === 'V' ? '500mV' : F[k][1] === 'A' ? '500mA' : '0.5'}.` };
       inp.focus(); show(); return null;
     }
     out[k] = x;
   }
   return out;
 }
-const isLive = ch => last.channels[ch - 1].on || last.track && ch > 1 && last.channels.slice(1).some(c => c.on);
-const anyOn = () => last.channels.some(c => c.on);
+// The supply's on/off reading is the configured state: during a turn-off delay it says off while the
+// output still regulates (CV or CC). So an output counts as live if it is on or still regulating.
+const regulating = c => c.mode === 1 || c.mode === 2;
+const liveNow = c => c.on || regulating(c);
+const isLive = ch => liveNow(last.channels[ch - 1]) || last.track && ch > 1 && last.channels.slice(1).some(liveNow);
+const anyOn = () => last.channels.some(liveNow);
 async function apply(ch, el) {
   if (busy || offline) return;
   const vals = read(el, 'set', false), ocp = el.querySelector('[data-ocp]');
   if (vals && ocp.classList.contains('dirty')) vals.ocp_on = ocp.checked;
   if (!vals || !Object.keys(vals).length) return;
   const live = isLive(ch);
+  const hidden = [...el.querySelectorAll('[data-set].dirty, [data-ocp].dirty')].filter(x => x.closest('details:not([open])'));
+  hidden.forEach(x => x.closest('details').open = true);
+  const list = Object.entries(vals).map(([k, x]) => k === 'ocp_on' ? `over-current protection ${x ? 'on' : 'off'}`
+    : `${F[k][0].toLowerCase()} ${x} ${F[k][1]}`).join(', ');
+  if ((live || hidden.length) && !confirm(`${live ? `Output ${ch} is on. ` : ''}Set output ${ch}: ${list}?`)) return;
   const ok = await act(() => call('/api/set', { ch, values: vals, live }), `Output ${ch} set and read back.`);
   if (ok) { el.querySelectorAll('[data-set], [data-ocp]').forEach(clean); render(); }
 }
@@ -222,8 +238,8 @@ async function act(fn, done) {
   if (busy) return false;
   busy = true; epoch++; notice = null; render();
   let ok = true;
-  try { const r = await fn(); notice = { text: done }; if (r && r.state) take(r.state, true); }
-  catch (e) { ok = false; notice = { bad: true, text: e.message }; }
+  try { const r = await fn(); say(typeof done === 'function' ? done(r) : done); if (r && r.state) take(r.state, true); }
+  catch (e) { ok = false; notice = { at: Date.now(), bad: true, text: e.message }; }
   epoch++;
   pending = {}; busy = false;
   await refresh();
@@ -234,10 +250,12 @@ $('alloff').onclick = async () => {  // never waits for anything else
   try {
     const r = await call('/api/alloff', {});
     if (r.state) take(r.state, true);
-    const delays = r.delays_kept ? '' : ' Turn-off delays are now zero.';
-    notice = r.off ? { text: 'All outputs are off.' + delays }
-      : { bad: true, text: `CHECK OUTPUT ${r.still_live.join(', ')}: still shows voltage.` + delays };
-  } catch (e) { notice = { bad: true, text: 'ALL OFF NOT CONFIRMED: ' + e.message }; }
+    const held = Object.keys(r.held_at_zero ?? {});
+    const delays = (r.delays_kept ? '' : ' Turn-off delays are now zero.') + (held.length
+      ? ` Output ${held.join(', ')} was counting down its turn-off delay, so it is held at 0 V until that ends; its voltage setting is then restored.` : '');
+    notice = r.off ? { at: Date.now(), text: 'All outputs are off.' + delays }
+      : { at: Date.now(), bad: true, text: `CHECK OUTPUT ${r.still_live.join(', ')}: still shows voltage.` + delays };
+  } catch (e) { notice = { at: Date.now(), bad: true, text: 'ALL OFF NOT CONFIRMED: ' + e.message }; }
   epoch++;
   refresh();
 };
@@ -249,8 +267,8 @@ $('beep').onclick = () => ask(false, '', () => call('/api/beep', { on: !last.bee
 $('log').onclick = () => ask(false, '', () => call('/api/log', { on: !last.log.file }), 'Log changed.');
 $('psave').onclick = async () => {
   const name = $('pname').value.trim();
-  const overwrite = last && name in last.presets ? confirm(`Replace preset “${name}”?`) : false;
-  if (last && name in last.presets && !overwrite) return;
+  const overwrite = last && Object.hasOwn(last.presets, name) ? confirm(`Replace preset “${name}”?`) : false;
+  if (last && Object.hasOwn(last.presets, name) && !overwrite) return;
   ask(false, '', () => call('/api/preset/save', { name, overwrite }), 'Preset saved.');
 };
 $('pdel').onclick = () => { const name = $('preset').value; if (name && confirm(`Delete preset “${name}”?`)) ask(false, '', () => call('/api/preset/delete', { name }), 'Preset deleted.'); };
@@ -276,17 +294,17 @@ function readSteps() {
 $('sgo').onclick = () => ask(true, 'This sequence can change and turn on outputs. Start it?',
   () => call('/api/job/start', { kind: 'sequence', steps: readSteps(), end: $('send').value, live: true }), 'Sequence started.');
 $('ssave').onclick = () => {
-  const name = $('sname').value.trim(), exists = last && name in last.sequences;
+  const name = $('sname').value.trim(), exists = last && Object.hasOwn(last.sequences, name);
   if (exists && !confirm(`Replace sequence “${name}”?`)) return;
   ask(false, '', () => call('/api/sequence/save', { name, steps: readSteps(), end: $('send').value, overwrite: exists }), 'Sequence saved.');
 };
 $('sload').onclick = () => {
-  const q = last?.sequences[$('seq').value]; if (!q) return;
+  if (!last || !Object.hasOwn(last.sequences, $('seq').value)) return; const q = last.sequences[$('seq').value];
   $('steps').replaceChildren();
   for (const st of q.steps) { addStep(); const g = k => $('steps').lastChild.querySelector(`[data-k=${k}]`);
     g('ch').value = st.ch; g('v').value = st.v ?? ''; g('i').value = st.i ?? ''; g('on').value = st.on === null || st.on === undefined ? '' : st.on ? '1' : '0'; g('wait').value = st.wait; }
   $('send').value = q.end; $('sname').value = $('seq').value;
-  notice = { text: `Loaded “${$('seq').value}”. Check the steps, then start it.` }; show();
+  notice = { at: Date.now(), text: `Loaded “${$('seq').value}”. Check the steps, then start it.` }; show();
 };
 $('sdel').onclick = () => { const name = $('seq').value; if (name && confirm(`Delete sequence “${name}”?`)) ask(false, '', () => call('/api/sequence/delete', { name }), 'Sequence deleted.'); };
 const PANEL = { LOC: 'Local: the front panel works normally.', REM: 'Remote: front-panel keys are off except Lock/Unlock.',
@@ -322,7 +340,7 @@ function alerts(events) {
     li.className = e.kind; t.textContent = new Date(e.t * 1000).toLocaleTimeString(); li.append(t, e.text); return li; }));
   if (!events.length) list.textContent = 'No alerts yet.';
 }
-$('jobstop').onclick = () => call('/api/job/stop', {}).then(refresh, e => { notice = { bad: true, text: e.message }; show(); });
+$('jobstop').onclick = () => call('/api/job/stop', {}).then(refresh, e => { notice = { at: Date.now(), bad: true, text: e.message }; show(); });
 
 // Charts: one per quantity, three outputs each, drawn as plain SVG.
 let hist = [], tipAt = { cv: null, ci: null };
@@ -406,16 +424,17 @@ function render() {
   last.channels.forEach((c, n) => {
     const el = root.children[n] || root.appendChild(card(c.ch));
     const f = (k, v) => el.querySelector(`[data-f=${k}]`).textContent = v;
-    el.classList.toggle('on', c.on && !offline && !(c.ovp_trip || c.ocp_trip));
+    el.classList.toggle('on', liveNow(c) && !offline && !(c.ovp_trip || c.ocp_trip));
     const tripped = c.ovp_trip || c.ocp_trip;  // the supply still reports a tripped output as on
-    el.querySelector('.status').textContent = offline ? '? Unknown' : tripped ? '▲ TRIPPED' : c.on ? '● On' : '○ Off';
+    el.querySelector('.status').textContent = offline ? '? Unknown' : tripped ? '▲ TRIPPED' : c.on ? '● On'
+      : regulating(c) ? '◐ Turning off' : '○ Off';
     el.querySelector('.meas').textContent = c.meas_v.toFixed(3).padStart(7) + ' V\n' + c.meas_i.toFixed(4).padStart(7) + ' A\n'
       + (c.meas_v * c.meas_i).toFixed(3).padStart(7) + ' W';
     const st = last.stats[n], rng = (r, d, u) => r ? `${r[0].toFixed(d)} to ${r[1].toFixed(d)} ${u}` : 'not on yet';
     f('energy', `${(st.ah * 1000).toFixed(3)} mAh · ${(st.wh * 1000).toFixed(3)} mWh`);
     f('vr', rng(st.v, 3, 'V')); f('ir', rng(st.i, 4, 'A')); f('pw', st.w ? st.w[1].toFixed(3) + ' W' : 'not on yet');
     const cap = last.limits[c.ch];
-    el.querySelector('.mode').textContent = offline || !c.on ? '' : MODE[c.mode] ?? 'mode ' + c.mode;
+    el.querySelector('.mode').textContent = offline || !liveNow(c) ? '' : MODE[c.mode] ?? 'mode ' + c.mode;
     for (const k of CARD) {
       const inp = el.querySelector(`[data-set=${k}]`), ci = el.querySelector(`[data-cap=${k}]`), h = el.querySelector(`[data-hint=${k}]`);
       if (!inp.classList.contains('dirty')) put(inp, c[STATE(k)].toFixed(3));
@@ -447,10 +466,12 @@ function take(s, force) {
   last = s; offline = false; linkError = '';
   return true;
 }
+let lastOk = 0;
 async function refresh() {
   const started = epoch;
   try {
     const s = await call('/api/state');
+    lastOk = Date.now();
     if (started !== epoch) return;
     take(s);
   } catch (e) {
@@ -459,8 +480,13 @@ async function refresh() {
   render();
 }
 let tick = 0;
-(async function loop() {
-  if (!busy) { await refresh(); if (tick++ % 4 === 0) await charts(); }
+(async function loop() {  // runs during actions too, so the page never shows frozen state as current
+  await refresh();
+  if (lastOk && Date.now() - lastOk > 2500) {
+    offline = true; linkError = `No update from the server for ${Math.round((Date.now() - lastOk) / 1000)} s; what you see may be out of date.`;
+    render();
+  }
+  if (tick++ % 4 === 0) await charts();
   setTimeout(loop, 250);
 })();
 </script>

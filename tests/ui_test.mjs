@@ -122,6 +122,36 @@ try {
   const ms = Date.now() - t0; check(`switch shows on the page in ${ms} ms`, ms < 1500, ms);
   await click(`${card(3)} [data-b=toggle]`); await until(async () => (await text(`${card(3)} .status`)).includes('Off'));
 
+  // The page keeps updating while an action is pending. Clear-trip waits out a turn-on delay
+  // without holding the supply, so the supply can still be read meanwhile.
+  await fake({ rise: [4, 0, 0], trip: [1, 0, 0] });
+  await until(async () => (await text(`${card(1)} .status`)).includes('TRIPPED'));
+  click(`${card(1)} [data-b=clear]`);  // not awaited: about 4 s
+  await sleep(600); await fake({ on: [0, 0, 1] });
+  check('updates while an action is pending', await until(async () => (await text(`${card(3)} .status`)).includes('On'), 2500),
+    await text(`${card(3)} .status`));
+  await until(async () => /cleared/.test(await msg()), 9000);
+  await fake({ rise: [0, 0, 0], on: [0, 0, 0] });
+  await until(async () => (await text(`${card(3)} .status`)).includes('Off'));
+
+  // Live change asks first, naming what will change.
+  await click(`${card(1)} [data-b=toggle]`); await until(async () => (await text(`${card(1)} .status`)).includes('On'));
+  const before = dialogs.length;
+  await type('#v1', '3.5'); await click(`${card(1)} [data-b=apply]`);
+  check('live apply asks first', await until(async () => dialogs.length > before && /Output 1 is on\. Set output 1: voltage 3\.5 V/.test(dialogs.at(-1))),
+    dialogs.at(-1));
+  await click(`${card(1)} [data-b=toggle]`); await until(async () => (await text(`${card(1)} .status`)).includes('Off'));
+
+  // A preset called "constructor" is new, not a replacement.
+  const d0 = dialogs.length;
+  await ev(`document.getElementById('pname').value = 'constructor'`); await click('#psave');
+  check('preset "constructor" saves without a replace prompt', await until(async () => /Preset saved/.test(await msg())) && dialogs.length === d0,
+    dialogs.slice(d0).join(' | '));
+
+  // Messages expire.
+  await sleep(6500);
+  check('success message expires', (await msg()) === '', await msg());
+
   // All off.
   await click(`${card(3)} [data-b=toggle]`); await until(async () => (await text(`${card(3)} .status`)).includes('On'));
   await click('#alloff'); check('all off', await until(async () => /All outputs are off/.test(await msg())), await msg());

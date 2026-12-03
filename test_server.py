@@ -1,4 +1,4 @@
-import json, re, socketserver, tempfile, threading, time, unittest
+import http.client, json, re, socketserver, tempfile, threading, time, unittest
 from pathlib import Path
 from runner import Runner, Sampler, Store, ovp_for, preset_changes, preset_of
 from server import App
@@ -20,6 +20,7 @@ class Fake(socketserver.ThreadingTCPServer):
         self.panel = "REM"
         self.modes = [None] * 3  # force an ISUM condition value
         self.ctrip = [0] * 3
+        self.pending = [0.0] * 3  # time a delayed turn-off ends (output reads off but still regulates)
         self.log = []            # every command received, in order
         self.delay = {}          # command -> seconds to wait before handling it
         self.writes, self.errors = [], []
@@ -37,7 +38,8 @@ class Fake(socketserver.ThreadingTCPServer):
                  "VOLT? MAX,(@1:3)": lambda: fmt([6.18, 30.9, 30.9]),
                  "CURR? MIN,(@1:3)": lambda: fmt([.002, .001, .001]),
                  "CURR? MAX,(@1:3)": lambda: fmt([5.15, 1.03, 1.03]),
-                 "MEAS:VOLT? (@1:3)": lambda: fmt([v * o for v, o in zip(self.v, self.on)]),
+                 "MEAS:VOLT? (@1:3)": lambda: fmt([v if (o or p > time.time()) and not (t or ct) else 0
+                                                   for v, o, p, t, ct in zip(self.v, self.on, self.pending, self.trip, self.ctrip)]),
                  "MEAS:CURR? (@1:3)": lambda: fmt([0, 0, 0]),
                  "VOLT:PROT? (@1:3)": lambda: fmt(self.ovp),
                  "OUTP:DEL:FALL? (@1:3)": lambda: fmt(self.fall),
@@ -52,7 +54,9 @@ class Fake(socketserver.ThreadingTCPServer):
                  "SYST:BEEP:STAT?": lambda: str(self.beep),
                  "SYST:COMM:RLST?": lambda: self.panel,
                  "CURR:PROT:TRIP? (@1:3)": lambda: ",".join(map(str, self.ctrip)),
-                 **{f"STAT:QUES:INST:ISUM{c}:COND?": (lambda c=c: f"+{self.modes[c - 1]}" if self.modes[c - 1] is not None else "+2" if self.on[c - 1] else "+0") for c in (1, 2, 3)},
+                 **{f"STAT:QUES:INST:ISUM{c}:COND?": (lambda c=c: f"+{self.modes[c - 1]}" if self.modes[c - 1] is not None
+                    else "+4" if self.trip[c - 1] or self.ctrip[c - 1]  # seen on the real supply while tripped
+                    else "+2" if self.on[c - 1] or self.pending[c - 1] > time.time() else "+0") for c in (1, 2, 3)},
                  "OUTP:TRAC?": lambda: str(self.track),
                  "SYST:ERR?": lambda: self.errors.pop(0) if self.errors else '+0,"No error"'}
         if cmd in table:
@@ -84,6 +88,9 @@ class Fake(socketserver.ThreadingTCPServer):
         ns = [0, 1, 2] if "1:3" in chans else [int(chans[2]) - 1]
         for n in ns:
             if head == "OUTP":
+                tripped = self.trip[n] or self.ctrip[n]  # already off: no turn-off delay applies
+                if arg == "OFF" and self.on[n] and self.fall[n] and not tripped:  # delayed, and
+                    self.pending[n] = time.time() + self.fall[n]  # neither FALL 0 nor OFF cut it short
                 self.on[n] = int(arg == "ON")
             elif head == "OUTP:DEL:FALL":
                 self.fall[n] = float(arg)
@@ -199,7 +206,9 @@ class Tests(unittest.TestCase):
 
     def test_all_off_zeroes_and_restores_fall_delay(self):
         self.fake.on, self.fake.fall = [1, 1, 1], [0, 8.0, 0]
+        self.s.state()  # the sampler's settings reading, which all-off restores from
         r = self.s.all_off()
+        self.assertTrue(r["delays_kept"])
         self.assertTrue(r["off"])
         self.assertEqual(self.fake.on, [0, 0, 0])
         self.assertEqual(self.fake.fall, [0, 8.0, 0])
@@ -449,12 +458,19 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(OSError, "measurement"):
             s.view()
 
+    def test_all_off_without_a_settings_reading_says_delays_were_lost(self):
+        self.fake.on, self.fake.fall = [1, 1, 1], [0, 8.0, 0]
+        r = self.s.all_off()
+        self.assertEqual((r["off"], r["delays_kept"], self.fake.fall), (True, False, [0, 0, 0]))
+
     def test_events_rate_limited(self):
-        s = self.sampler(); s.cycle()
-        self.fake.on[0] = 1
-        for m in (1, 2, 1, 2, 1):
-            self.fake.modes[0] = m; s.step("status")
-        self.assertEqual([e["kind"] for e in s.view()["events"]], ["cc", "info"])
+        s = self.sampler()
+        def st(t, mode):
+            return {"t": t, "channels": [{"ch": 1, "on": True, "mode": mode, "ovp_trip": False, "ocp_trip": False}]}
+        prev = st(0, 2)
+        for t, m in ((10, 1), (11.5, 1), (12, 2), (12.5, 1), (14, 1), (14.5, 2)):  # CC, CV, CC again
+            s._events(prev, st(t, m)); prev = st(t, m)
+        self.assertEqual([e["kind"] for e in s.events], ["cc", "info"])  # the second CC is within 5 s
 
     def test_writes_keep_working_with_sampler_running(self):
         s = self.sampler(); stop = threading.Event()
@@ -468,6 +484,184 @@ class Tests(unittest.TestCase):
         finally:
             stop.set(); t.join(5)
         self.assertAlmostEqual(self.fake.v[0], 2.4)
+
+    # -- Fable's adversarial review -------------------------------------------------------
+    def test_all_off_sends_off_before_any_query_on_a_new_link(self):
+        self.s.state(); self.fake.on = [1, 1, 1]
+        self.s._close(); self.fake.log.clear()
+        orig = self.fake.reply
+        self.fake.reply = lambda c: None if c == "VOLT? MIN,(@1:3)" else orig(c)  # identify will fail
+        with self.assertRaises(OSError):
+            self.s.all_off()
+        self.assertEqual(self.fake.on, [0, 0, 0])  # OFF went out anyway
+        self.assertEqual(self.fake.log[:2], ["OUTP:DEL:FALL 0,(@1:3)", "OUTP OFF,(@1:3)"])
+
+    def test_all_off_off_is_first_even_when_queries_are_slow(self):
+        self.s.state(); self.fake.on = [1, 1, 1]; self.s._close(); self.fake.log.clear()
+        self.fake.delay = {"*IDN?": 0.3, "VOLT? MIN,(@1:3)": 0.3}
+        t = time.monotonic(); threading.Thread(target=lambda: self.ignore(self.s.all_off)).start()
+        while self.fake.on != [0, 0, 0] and time.monotonic() - t < 3:
+            time.sleep(0.01)
+        self.assertLess(time.monotonic() - t, 0.25)
+
+    def test_cancelled_write_stops_querying_for_all_off(self):
+        self.s.state()
+        entered, release = threading.Event(), threading.Event()
+        self.fake.gate = ("CURR? (@1:3)", entered, release)  # inside the write's checks
+        res = []
+        w = threading.Thread(target=lambda: res.append(self.catch(lambda: self.put(1, v=2.0)))); w.start()
+        entered.wait(2)
+        off = threading.Thread(target=self.s.all_off); off.start(); time.sleep(.1)
+        self.fake.gate = None; release.set(); w.join(5); off.join(5)
+        log = self.fake.log
+        i = log.index("CURR? (@1:3)")
+        self.assertEqual(log[i + 1], "OUTP:DEL:FALL 0,(@1:3)")  # no more queries from the cancelled write
+        self.assertIn("Cancelled", res[0])
+        self.assertNotIn("VOLT 2.0000,(@1)", log)
+
+    def catch(self, fn):
+        try:
+            return fn()
+        except Refused as e:
+            return str(e)
+
+    def test_stale_reply_is_never_taken_as_data(self):
+        self.s.state(); self.fake.on = [1, 0, 0]
+        orig = self.fake.reply  # output 1 stays at 24 V whatever we send
+        self.fake.reply = lambda c: "24.0,0,0" if c == "MEAS:VOLT? (@1:3)" else orig(c)
+        self.s.buf = b"0,0,0\n"  # a reply nobody asked for
+        r = self.s.all_off()
+        self.assertFalse(r["off"])
+        self.assertEqual(r["still_live"], [1])
+
+    def test_strict_flag_and_error_replies(self):
+        self.s.state()
+        orig = self.fake.reply
+        self.fake.reply = lambda c: "0,0,0" if c == "OUTP:TRAC?" else orig(c)
+        with self.assertRaises(ValueError):
+            self.s.set_track(False)
+        self.fake.reply = lambda c: "0,0,0" if c == "SYST:ERR?" else orig(c)
+        with self.assertRaises(ValueError):
+            self.s.set_beep(True)
+
+    def test_tracking_raises_both_ovps_before_any_voltage(self):
+        self.fake.track = 1; self.fake.v[1] = self.fake.v[2] = 10.0
+        self.fake.ovp[1] = self.fake.ovp[2] = 12.0; self.fake.writes.clear()
+        self.s.apply({2: {"v": 20.0, "ovp": 22.0}, 3: {"v": 20.0, "ovp": 22.0}})
+        w = [x.split(" ")[0] for x in self.fake.writes]
+        self.assertEqual(w[:2], ["VOLT:PROT", "VOLT:PROT"])
+        self.assertEqual(self.fake.v[1:], [20.0, 20.0])
+
+    def test_two_all_offs_keep_readers_waiting(self):
+        self.s.state()
+        self.fake.delay = {"OUTP? (@1:3)": 0.4}
+        a = threading.Thread(target=self.s.all_off); b = threading.Thread(target=self.s.all_off)
+        a.start(); time.sleep(.05); b.start()
+        a.join(5)
+        if b.is_alive():
+            self.assertTrue(self.s.urgent.is_set())  # the second is still pending
+        b.join(5)
+        self.assertFalse(self.s.urgent.is_set())
+
+    def test_trip_is_not_counted_as_on(self):
+        s = self.sampler(); self.fake.on[0] = 1; s.cycle(); s.cycle()
+        self.fake.trip[0] = 1
+        orig = self.fake.reply
+        self.fake.reply = lambda c: "0.0" if c == "MEAS:VOLT? (@1)" else orig(c)
+        s.cycle(); s.cycle()
+        self.assertEqual(s.view()["stats"][0]["v"], [5.05, 5.05])
+
+    def test_cc_alert_needs_one_second(self):
+        s = self.sampler()
+        def st(t, on, mode):
+            return {"t": t, "channels": [{"ch": 1, "on": on, "mode": mode, "ovp_trip": False, "ocp_trip": False}]}
+        s._events(st(0, False, 0), st(10.0, True, 1))   # switch on: brief CC while charging
+        s._events(st(10.0, True, 1), st(10.04, True, 2))
+        self.assertEqual(list(s.events), [])
+        for t in (20.0, 20.5, 21.1):                      # a real overload, 1.1 s long
+            s._events(st(t - 0.1, True, 1 if t > 20.0 else 2), st(t, True, 1))
+        self.assertEqual([e["kind"] for e in s.events], ["cc"])
+
+    def test_output_turned_off_is_measured_until_discharged(self):
+        s = Sampler(self.s, Path(self.dir.name) / "logs", period=0, status_every=0)
+        self.fake.on[1] = 1; s.cycle(); self.s.set_output(2, False); s.step("status")
+        self.fake.log.clear(); s.cycle()
+        self.assertIn("MEAS:VOLT? (@2)", self.fake.log)
+
+    def test_log_start_collision_and_failure(self):
+        s = self.sampler(); s.cycle()
+        a = s.start_log()["file"]; s.stop_log()
+        b = s.start_log()["file"]; s.stop_log()
+        self.assertNotEqual(a, b)
+        s.log_dir = Path(self.dir.name) / "limits.json" / "x"  # cannot be created
+        with self.assertRaises(Refused):
+            s.start_log()
+        self.assertIsNone(s.view()["log"]["file"])
+
+    def test_limits_concurrent_writers_keep_both(self):
+        orig = self.lim.path.write_text
+        threads = [threading.Thread(target=self.lim.set, args=(c, float(c), None)) for c in (1, 2, 3) for _ in range(5)]
+        for t in threads: t.start()
+        for t in threads: t.join()
+        saved = Limits(self.lim.path).data
+        self.assertEqual([saved[str(c)]["v"] for c in (1, 2, 3)], [1.0, 2.0, 3.0])
+
+    def test_http_bad_requests_get_answers_and_framing_is_denied(self):
+        from http.server import ThreadingHTTPServer
+        import server
+        h = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        h.app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name)); h.app.sampler.cycle()
+        threading.Thread(target=h.serve_forever, daemon=True).start()
+        port = h.server_port
+        def req(method, path, body=None):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            c.request(method, path, body, {"Host": f"127.0.0.1:{port}", "Content-Type": "application/json"})
+            r = c.getresponse(); out = (r.status, r.getheader("X-Frame-Options"), r.read()); c.close(); return out
+        try:
+            self.assertEqual(req("GET", "/")[1], "DENY")
+            self.assertEqual(req("POST", "/api/set", '{"ch": 1, "values": {"v": 1' + "0" * 400 + '}}')[0], 409)
+            self.assertEqual(req("POST", "/api/set", "[" * 10000 + "]" * 10000)[0], 400)  # under the size limit
+            self.assertEqual(req("GET", "/api/history?since=abc")[0], 409)
+            self.assertEqual(req("GET", "/api/history?since=nan")[0], 409)
+        finally:
+            h.shutdown(); h.server_close()
+
+    def test_output_regulating_after_off_counts_as_live(self):
+        s = Sampler(self.s, Path(self.dir.name) / "logs", period=0, status_every=0)
+        s.cycle()  # measures everything once; after this only live outputs
+        self.fake.modes = [2, None, None]  # off by OUTP?, but still in CV (a turn-off delay)
+        self.fake.log.clear(); s.cycle()
+        self.assertIn("MEAS:VOLT? (@1)", self.fake.log)  # still measured
+        r = self.s.all_off()
+        self.assertEqual((r["off"], r["held_at_zero"]), (True, {"1": 5.05}))  # held at 0 V, not ignored
+        self.assertEqual(self.fake.v[0], 0.0)
+        self.fake.modes = [None] * 3  # its delay ends
+        deadline = time.monotonic() + 5
+        while self.fake.v[0] != 5.05 and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertEqual(self.fake.v[0], 5.05)
+
+    def test_all_off_during_a_turn_off_delay_holds_zero_then_restores(self):
+        self.s.state()
+        self.fake.on, self.fake.fall, self.fake.v[0] = [1, 0, 0], [1.5, 0, 0], 3.0
+        self.s.set_output(1, False)  # starts a 1.5 s delayed turn-off
+        r = self.s.all_off()
+        self.assertTrue(r["off"])
+        self.assertEqual(r["held_at_zero"], {"1": 3.0})
+        self.assertEqual(self.fake.v[0], 0.0)  # held at 0 V meanwhile
+        deadline = time.monotonic() + 6
+        while self.fake.v[0] != 3.0 and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertEqual(self.fake.v[0], 3.0)  # setting restored once it really turned off
+        self.assertEqual(self.fake.on, [0, 0, 0])
+
+    def test_held_setting_not_restored_after_a_later_change(self):
+        self.s.state()
+        self.fake.on, self.fake.fall, self.fake.v[0] = [1, 0, 0], [1.0, 0, 0], 3.0
+        self.s.set_output(1, False); self.s.all_off()
+        self.put(1, v=2.0)  # the user sets a new value meanwhile
+        time.sleep(2.5)
+        self.assertEqual(self.fake.v[0], 2.0)
 
 
 if __name__ == "__main__":

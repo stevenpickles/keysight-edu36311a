@@ -4,6 +4,7 @@ Usage: python server.py [--ip 192.168.1.158] [--port 8311]
 """
 import argparse
 import json
+import math
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -13,6 +14,16 @@ from supply import Busy, Limits, Refused, Supply, channel
 
 HERE = Path(__file__).parent
 FONTS = {f"/fonts/IoskeleyMono-{w}.woff2" for w in ("Regular", "Medium", "SemiBold", "Bold")}
+
+
+def since(query):
+    try:
+        t = float(parse_qs(query).get("since", ["0"])[0])
+    except ValueError:
+        raise Refused("since must be a number") from None
+    if not math.isfinite(t):
+        raise Refused("since must be a number")
+    return t
 
 
 class App:
@@ -97,6 +108,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(body)
 
@@ -117,6 +131,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(503, {"error": "busy"})
         except (OSError, ValueError) as e:
             self._send(502, {"error": f"Supply not responding, result unknown: {e}"})
+        except Exception as e:  # a bug or a strange request: answer instead of dropping the connection
+            self._send(500, {"error": f"Server error: {type(e).__name__}: {e}"})
 
     def do_GET(self):
         if not self._host_ok():
@@ -130,7 +146,7 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/api/state":
             self._answer(app.state)
         elif url.path == "/api/history":
-            self._answer(lambda: app.sampler.since(float(parse_qs(url.query).get("since", ["0"])[0])))
+            self._answer(lambda: app.sampler.since(since(url.query)))
         else:
             self._send(404, {"error": "not found"})
 
@@ -148,7 +164,7 @@ class Handler(BaseHTTPRequestHandler):
             req = json.loads(self.rfile.read(length))
             if type(req) is not dict:
                 raise ValueError
-        except ValueError:
+        except (ValueError, RecursionError):
             return self._send(400, {"error": "bad request"})
 
         def run():
@@ -177,7 +193,10 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        job = server.app.runner.job
         server.app.runner.stop()  # ends a job, and applies its "then all off"
+        if job and job["end"] == "off":
+            server.app.supply.all_off()  # again, in case the job thread had not finished it
         server.app.sampler.stop_log()
 
 
