@@ -17,7 +17,7 @@
   .card:nth-child(3) { --dimc: #005a9c; --hi: #0094ff; --body: #182031; }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }  /* rules like display: flex must not override hidden */
-  body { margin: 0 auto; max-width: 1120px; padding: 20px 16px; background: var(--bg); color: var(--ink);
+  body { margin: 0 auto; max-width: 1480px; padding: 20px 16px; background: var(--bg); color: var(--ink);
     font: 15px/1.5 "Ioskeley Mono", ui-monospace, Consolas, monospace; font-variant-numeric: tabular-nums; }
   header { display: flex; justify-content: space-between; align-items: center; gap: 16px; position: sticky; top: 0;
     background: var(--bg); padding: 8px 0; z-index: 1; }
@@ -27,13 +27,14 @@
   #channels { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
   #channels.stale .meas, #channels.stale dl { opacity: .45; }
   .card { --acc: var(--dimc); background: var(--body); border: 4px solid var(--acc); border-radius: 12px; padding: 0 16px 16px; }
-  /* The card being edited gets a white outline. Its border keeps its colour, since a bright border means on. */
-  .card:focus-within { outline: 2px dashed #fff; outline-offset: 4px; }
+  /* A card with a field being typed in gets a white outline (not the hold buttons: pressing one must not move
+     anything). Its border keeps its colour, since a bright border means on. */
+  .card:has(input:focus) { outline: 2px dashed #fff; outline-offset: 4px; }
   /* A live output: bright border and header in its own colour, a glow, a lifted background, and a solid ON badge,
      so on and off can be told apart across the room. */
   .card { transition: background-color .15s, box-shadow .15s; }
   .card.on { --acc: var(--hi); background: color-mix(in srgb, var(--body) 62%, var(--dimc));
-    box-shadow: 0 0 0 2px var(--hi), 0 0 28px 4px color-mix(in srgb, var(--hi) 55%, transparent); }
+    box-shadow: 0 0 28px 4px color-mix(in srgb, var(--hi) 55%, transparent); }
   /* Hold to confirm: the button fills from left to right while pressed; it acts only when full. */
   .hold { position: relative; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none;
     -webkit-touch-callout: none; border: 2px solid var(--hi); }
