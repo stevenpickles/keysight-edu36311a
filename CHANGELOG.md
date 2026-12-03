@@ -24,6 +24,8 @@ First release.
   notification); errors from the supply's own error queue listed.
 - Presets, ramps and timed sequences (saved by name).
 - Tracking, beeper, front panel mode (local, remote, fully locked).
+- Pause for front panel: returns the keys to the front panel and stops reading the supply, since each
+  reading interrupts typing a value on its keypad. ALL OFF still works while paused.
 - Per-output voltage and current limits, optionally backed by the supply's over-voltage limit.
 - One-time check when the supply is set to power up in a saved state: acknowledge it, or switch to
   the reset state.

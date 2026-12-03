@@ -89,6 +89,9 @@ Know these limits:
 - **If this PC or the server stops during a ramp or sequence, outputs stay at their last values.**
   The supply has no watchdog this software can use.
 - **Alerts appear only while the page is open** in a browser tab.
+- **Using the supply's keypad:** while this page reads the supply, its keys are off (remote mode), and
+  even in local mode each reading interrupts typing a value. Click **Pause for front panel** first:
+  the keys work and the page stops reading (no alerts, charts or log) until you click Resume watching.
 - **Turn-off delays:** with one set, the supply reports an output as off at once but keeps it powered
   until the delay ends. The page shows "Turning off" until then. ALL OFF holds such an output at
   0 V and restores its voltage setting afterwards.
