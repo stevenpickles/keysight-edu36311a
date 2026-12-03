@@ -35,6 +35,7 @@ try {
   await cmd('Page.enable'); await cmd('Runtime.enable');
   await cmd('Page.navigate', { url: UI + '/' });
   check('three output cards', await until(() => ev('document.querySelectorAll(".card").length === 3')));
+  check('no alert bar before any alert', await ev('getComputedStyle(document.getElementById("alert")).display === "none"'));
   check('Ioskeley Mono loaded', await ev('document.fonts.check(\'16px "Ioskeley Mono"\')'));
 
   // Protection fields, applied with the Apply button.
@@ -59,7 +60,9 @@ try {
   check('output on, CV badge', await until(async () => (await text(`${card(1)} .status`)).includes('On') && (await text(`${card(1)} .mode`)) === 'CV'));
   check('watts line', /W$/.test((await text(`${card(1)} .meas`)).trim()));
   await fake({ modes: [1, null, null] });
-  check('CC alert banner', /current limit/.test(await until(async () => !(await ev('document.getElementById("alert").hidden')) && text('#alerttext'))));
+  check('CC alert banner', /current limit/.test(await until(async () => (await ev('getComputedStyle(document.getElementById("alert")).display !== "none"')) && text('#alerttext'))));
+  await click('#alertok');
+  check('Dismiss hides the alert bar', await until(() => ev('getComputedStyle(document.getElementById("alert")).display === "none"')));
   check('CC badge', (await text(`${card(1)} .mode`)) === 'CC');
   check('range shown while on', await until(async () => /to/.test(await text(`${card(1)} [data-f=vr]`))));
   await fake({ modes: [null, null, null] }); await click('#alertok');
@@ -67,7 +70,7 @@ try {
   // Trip: label, alert, clear.
   await fake({ trip: [1, 0, 0] });
   check('TRIPPED label', await until(async () => (await text(`${card(1)} .status`)).includes('TRIPPED')));
-  check('trip alert', /tripped/.test(await until(async () => !(await ev('document.getElementById("alert").hidden')) && text('#alerttext'))));
+  check('trip alert', /tripped/.test(await until(async () => (await ev('getComputedStyle(document.getElementById("alert")).display !== "none"')) && text('#alerttext'))));
   await click(`${card(1)} [data-b=clear]`);
   check('clear trip', /cleared/.test(await until(async () => /trip/.test(await msg()) && msg(), 9000)), await msg());
   check('alert list has entries', (await ev('document.querySelectorAll("#events li").length')) >= 2);

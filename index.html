@@ -16,6 +16,7 @@
   .card:nth-child(2) { --dimc: #007b00; --hi: #00ff00; --body: #083110; }
   .card:nth-child(3) { --dimc: #005a9c; --hi: #0094ff; --body: #182031; }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }  /* rules like display: flex must not override hidden */
   body { margin: 0 auto; max-width: 1120px; padding: 20px 16px; background: var(--bg); color: var(--ink);
     font: 15px/1.5 "Ioskeley Mono", ui-monospace, Consolas, monospace; font-variant-numeric: tabular-nums; }
   header { display: flex; justify-content: space-between; align-items: center; gap: 16px; position: sticky; top: 0;
