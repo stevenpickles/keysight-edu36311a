@@ -1,0 +1,155 @@
+"""Local web UI for a Keysight EDU36311A. Standard library only.
+
+Usage: python server.py [--ip 192.168.1.158] [--port 8311]
+"""
+import argparse
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from runner import Presets, Runner, Sampler
+from supply import Busy, Limits, Refused, Supply, channel
+
+HERE = Path(__file__).parent
+FONTS = {f"/fonts/IoskeleyMono-{w}.woff2" for w in ("Regular", "Medium", "SemiBold", "Bold")}
+
+
+class App:
+    """Everything the HTTP layer can ask for."""
+
+    def __init__(self, ip, port=5025, home=HERE):
+        self.supply = Supply(ip, Limits(home / "limits.json"), port)
+        self.sampler = Sampler(self.supply, home / "logs")
+        self.presets = Presets(home / "presets.json")
+        self.runner = Runner(self.supply)
+
+    def state(self):
+        return {**self.sampler.view(), "presets": self.presets.data, "job": self.runner.info}
+
+    def fresh(self, result):
+        self.sampler.sample()  # so the next /api/state shows the change
+        return result
+
+    def apply_preset(self, r):
+        return self.supply.apply(self.presets.get(r.get("name")), r.get("live", False))
+
+    def post(self, path, r):
+        s, p = self.supply, path.removeprefix("/api/")
+        if p == "alloff":
+            return self.fresh(s.all_off())
+        if p == "job/start":
+            return self.runner.start(r)
+        if p == "job/stop":
+            return self.fresh(self.runner.stop())
+        calls = {
+            "set": lambda: s.apply({channel(r.get("ch")): r.get("values")}, r.get("live", False)),
+            "output": lambda: s.set_output(r.get("ch"), r.get("on")),
+            "clear": lambda: s.clear_trip(r.get("ch")),
+            "track": lambda: s.set_track(r.get("on")),
+            "beep": lambda: s.set_beep(r.get("on")),
+            "limits": lambda: s.limits.set(r.get("ch"), r.get("v"), r.get("i")),
+            "preset/save": lambda: self.presets.save(r.get("name"), self.sampler.view(), r.get("overwrite")),
+            "preset/delete": lambda: self.presets.delete(r.get("name")),
+            "preset/apply": lambda: self.apply_preset(r),
+            "log": lambda: self.sampler.start_log() if r.get("on") is True else self.sampler.stop_log(),
+        }
+        if p not in calls:
+            return None
+        return self.fresh(calls[p]())
+
+
+class Handler(BaseHTTPRequestHandler):
+    def _send(self, status, body, ctype="application/json"):
+        if not isinstance(body, bytes):
+            body = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _host_ok(self):
+        # Blocks DNS rebinding: other sites must not reach the supply.
+        port = self.server.server_port
+        if self.headers.get("Host") in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            return True
+        self._send(403, {"error": "forbidden host"})
+        return False
+
+    def _answer(self, fn):
+        try:
+            self._send(200, fn())
+        except Refused as e:
+            self._send(409, {"error": str(e)})
+        except Busy:
+            self._send(503, {"error": "busy"})
+        except (OSError, ValueError) as e:
+            self._send(502, {"error": f"Supply not responding, result unknown: {e}"})
+
+    def do_GET(self):
+        if not self._host_ok():
+            return
+        url = urlsplit(self.path)
+        app = self.server.app
+        if url.path == "/":
+            self._send(200, (HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
+        elif url.path in FONTS:
+            self._send(200, (HERE / url.path[1:]).read_bytes(), "font/woff2")
+        elif url.path == "/api/state":
+            self._answer(app.state)
+        elif url.path == "/api/history":
+            self._answer(lambda: app.sampler.since(float(parse_qs(url.query).get("since", ["0"])[0])))
+        else:
+            self._send(404, {"error": "not found"})
+
+    def do_POST(self):
+        if not self._host_ok():
+            return
+        # A JSON content type forces a CORS preflight, which this server never
+        # grants, so other websites cannot control the supply.
+        if self.headers.get("Content-Type") != "application/json":
+            return self._send(415, {"error": "JSON required"})
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            if not 0 < length <= 32768:
+                raise ValueError
+            req = json.loads(self.rfile.read(length))
+            if type(req) is not dict:
+                raise ValueError
+        except ValueError:
+            return self._send(400, {"error": "bad request"})
+
+        def run():
+            result = self.server.app.post(self.path, req)
+            if result is None:
+                raise Refused("unknown request")
+            return result
+        self._answer(run)
+
+    def log_message(self, fmt, *args):
+        if "/api/state" not in getattr(self, "requestline", "") and "/api/history" not in self.requestline:
+            super().log_message(fmt, *args)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--ip", default="192.168.1.158")
+    ap.add_argument("--port", type=int, default=8311)
+    args = ap.parse_args()
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    server.app = App(args.ip)
+    server.app.sampler.start()
+    print(f"EDU36311A UI: http://127.0.0.1:{args.port}/  (Ctrl+C to stop)", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.app.runner.stop()  # ends a job, and applies its "then all off"
+        server.app.sampler.stop_log()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,9 @@
+__pycache__/
+*.tmp
+# Local data written by the app
+logs/
+limits.json
+presets.json
+sequences.json
+# Keysight's copyrighted manual, kept locally only
+*.pdf

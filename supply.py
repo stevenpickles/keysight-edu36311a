@@ -1,0 +1,427 @@
+"""SCPI access to an EDU36311A, with all safety checks on writes."""
+import json
+import math
+import os
+import socket
+import threading
+import time
+
+CHANNELS = 3
+CHS = range(1, CHANNELS + 1)
+MAX_DELAY = 10.0     # seconds; longer turn-off delays would blunt all-off
+OFF_VOLTS = 0.5      # below this a channel counts as discharged
+FAST = {
+    "on": "OUTP? (@1:3)", "set_v": "VOLT? (@1:3)", "set_i": "CURR? (@1:3)",
+    "meas_v": "MEAS:VOLT? (@1:3)", "meas_i": "MEAS:CURR? (@1:3)",
+    "ovp_trip": "VOLT:PROT:TRIP? (@1:3)", "ocp_trip": "CURR:PROT:TRIP? (@1:3)",
+}
+SLOW = {
+    "ovp": "VOLT:PROT? (@1:3)", "ocp_on": "CURR:PROT:STAT? (@1:3)",
+    "ocp_delay": "CURR:PROT:DEL? (@1:3)",
+    "rise": "OUTP:DEL:RISE? (@1:3)", "fall": "OUTP:DEL:FALL? (@1:3)",
+}
+FLAGS = {"on", "ocp_on", "ovp_trip", "ocp_trip"}
+# key: (set command, read-back query, tolerance, unit)
+SETTINGS = {
+    "v": ("VOLT", FAST["set_v"], 0.002, "V"),
+    "i": ("CURR", FAST["set_i"], 0.002, "A"),
+    "ovp": ("VOLT:PROT", SLOW["ovp"], 0.02, "V"),
+    "ocp_delay": ("CURR:PROT:DEL", SLOW["ocp_delay"], 0.002, "s"),
+    "ocp_on": ("CURR:PROT:STAT", SLOW["ocp_on"], 0, ""),
+    "rise": ("OUTP:DEL:RISE", SLOW["rise"], 0.002, "s"),
+    "fall": ("OUTP:DEL:FALL", SLOW["fall"], 0.002, "s"),
+}
+RANGED = {"v": "VOLT", "i": "CURR", "ovp": "VOLT:PROT", "ocp_delay": "CURR:PROT:DEL"}
+
+
+class Refused(Exception):
+    """The request was understood and declined; the link is fine."""
+
+
+class Busy(Exception):
+    """A poll gave way to all-off."""
+
+
+def number(x):
+    if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
+        raise Refused("expected a finite number")
+    return float(x)
+
+
+def channel(x):
+    if type(x) is not int or x not in CHS:
+        raise Refused("no such output")
+    return x
+
+
+def clean(want):
+    """Type-check a {setting: value} dict."""
+    if type(want) is not dict or not want:
+        raise Refused("nothing to set")
+    out = {}
+    for k, x in want.items():
+        if k not in SETTINGS:
+            raise Refused(f"unknown setting {k}")
+        if k == "ocp_on":
+            if type(x) is not bool:
+                raise Refused("over-current protection must be true or false")
+            out[k] = x
+        else:
+            out[k] = number(x)
+    return out
+
+
+def write_json(path, data):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+class Limits:
+    """Per-channel software caps, {"1": {"v": 5.0, "i": null}, ...}."""
+
+    def __init__(self, path):
+        self.path = path
+        self.data = {str(c): {"v": None, "i": None} for c in CHS}
+        if path.exists():
+            # A damaged file must stop startup, not silently remove the caps.
+            for c, d in json.loads(path.read_text(encoding="utf-8")).items():
+                self.data[c] = {k: None if d[k] is None else number(d[k]) for k in ("v", "i")}
+
+    def set(self, ch, v, i):
+        new = {k: None if x is None else number(x) for k, x in (("v", v), ("i", i))}
+        if any(x is not None and x < 0 for x in new.values()):
+            raise Refused("a cap cannot be negative")
+        data = {**self.data, str(channel(ch)): new}
+        write_json(self.path, data)
+        self.data = data
+        return data
+
+    def check(self, ch, v, i):
+        cap = self.data[str(ch)]
+        if cap["v"] is not None and v > cap["v"] + 1e-9:
+            raise Refused(f"Output {ch}: {v:g} V is above your {cap['v']:g} V limit")
+        if cap["i"] is not None and i > cap["i"] + 1e-9:
+            raise Refused(f"Output {ch}: {i:g} A is above your {cap['i']:g} A limit")
+
+
+class Supply:
+    """One persistent SCPI socket; every exchange is serialized by a lock."""
+
+    def __init__(self, ip, limits, port=5025, timeout=2):
+        self.addr = (ip, port)
+        self.limits = limits
+        self.timeout = timeout
+        self.lock = threading.Lock()
+        self.urgent = threading.Event()
+        self.gen_lock = threading.Lock()
+        self.gen = 0
+        self.before_all_off = lambda: None  # set by the job runner
+        self.sock = None
+        self.buf = b""
+        self.idn = None
+        self.ranges = None
+        self.slow = None
+        self.slow_at = 0.0
+
+    # -- link ---------------------------------------------------------------
+    def _close(self):
+        if self.sock:
+            self.sock.close()
+        self.sock = None
+        self.buf = b""
+        self.idn = None
+        self.slow = None
+
+    def _connect(self):
+        if self.sock is None:
+            self.sock = socket.create_connection(self.addr, timeout=self.timeout)
+            self.idn = self._query("*IDN?")
+            if "EDU36311A" not in self.idn:
+                raise OSError(f"unexpected instrument: {self.idn}")
+            self.ranges = {
+                k: [self._list(f"{cmd}? {end},(@1:3)") for end in ("MIN", "MAX")]
+                for k, cmd in RANGED.items()
+            }
+            self.ranges["rise"] = self.ranges["fall"] = [[0.0] * 3, [MAX_DELAY] * 3]
+
+    def _write(self, cmd):
+        self.sock.sendall(cmd.encode("ascii") + b"\n")
+
+    def _query(self, cmd):
+        self._write(cmd)
+        while b"\n" not in self.buf:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise OSError("supply closed the connection")
+            self.buf += chunk
+        line, self.buf = self.buf.split(b"\n", 1)
+        return line.decode("ascii").strip()
+
+    def _list(self, cmd):
+        values = [float(v) for v in self._query(cmd).split(",")]
+        if len(values) != CHANNELS:
+            raise ValueError(f"unexpected reply to {cmd}")
+        return values
+
+    def _flag(self, cmd):
+        return self._query(cmd).lstrip("+") == "1"
+
+    def _errors(self):
+        found = []
+        for _ in range(20):
+            line = self._query("SYST:ERR?")
+            if line.lstrip("+").startswith("0,"):
+                break
+            found.append(line)
+        return found
+
+    def _locked(self, fn):
+        with self.lock:
+            try:
+                self._connect()
+                return fn()
+            except (OSError, ValueError):
+                # A late reply would desynchronize the stream, so start over.
+                self._close()
+                raise
+
+    def _write_op(self, fn, extra=None):
+        """Run a write; refuse it if all-off was requested after it began.
+
+        `extra` is a further check (a job's own stop flag).
+        """
+        with self.gen_lock:
+            gen = self.gen
+
+        def guarded():
+            def check():
+                if extra:
+                    extra()
+                if gen != self.gen:
+                    raise Refused("Cancelled by all-off")
+            check()
+            self._errors()  # start from an empty queue so errors are ours
+            check()
+            self.slow = None  # re-read settings after any write
+            return fn(check)
+        return self._locked(guarded)
+
+    def _command(self, cmd):
+        self._write(cmd)
+        errors = self._errors()
+        if errors:
+            raise Refused(f"Supply rejected {cmd}: {'; '.join(errors)}")
+
+    # -- reading ------------------------------------------------------------
+    def state(self):
+        def read():
+            def get(queries):
+                out = {}
+                for k, q in queries.items():
+                    if self.urgent.is_set():
+                        raise Busy
+                    out[k] = self._list(q)
+                return out
+            if self.slow is None or time.monotonic() - self.slow_at > 5:
+                slow = get(SLOW)
+                slow["beep"] = self._flag("SYST:BEEP:STAT?")
+                self.slow, self.slow_at = slow, time.monotonic()
+            data = {**get(FAST), **self.slow}
+            mode = [int(float(self._query(f"STAT:QUES:INST:ISUM{c}:COND?"))) for c in CHS]
+            track = self._flag("OUTP:TRAC?")
+            keys = [k for k in data if k != "beep"]
+            channels = [
+                {"ch": c, "mode": mode[c - 1],
+                 **{k: bool(data[k][c - 1]) if k in FLAGS else data[k][c - 1] for k in keys}}
+                for c in CHS
+            ]
+            return {"idn": self.idn, "track": track, "beep": data["beep"], "channels": channels,
+                    "ranges": self.ranges, "limits": self.limits.data}
+        return self._locked(read)
+
+    # -- settings -----------------------------------------------------------
+    def _plan(self, changes, live):
+        """Validate {ch: {setting: value}} against the supply's present state."""
+        now = {k: self._list(s[1]) for k, s in SETTINGS.items()}
+        on = self._list(FAST["on"])
+        target = {c: {k: changes.get(c, {}).get(k, now[k][c - 1]) for k in SETTINGS} for c in CHS}
+        touched = {c: set(w) for c, w in changes.items()}
+        if self._flag("OUTP:TRAC?"):
+            asked = {w["v"] for c, w in changes.items() if c in (2, 3) and "v" in w}
+            if len(asked) > 1:
+                raise Refused("Tracking is on, so outputs 2 and 3 need the same voltage")
+            if asked:  # voltage follows on the partner
+                for c in (2, 3):
+                    target[c]["v"] = next(iter(asked))
+                    touched.setdefault(c, set()).add("v")
+        for c, keys in touched.items():
+            t = target[c]
+            for k in keys:
+                if k in self.ranges:
+                    lo, hi = self.ranges[k][0][c - 1], self.ranges[k][1][c - 1]
+                    if not lo <= t[k] <= hi:
+                        u = SETTINGS[k][3]
+                        raise Refused(f"Output {c}: {t[k]:g} {u} is outside {lo:g} to {hi:g} {u}")
+            if keys & {"v", "i"}:
+                self.limits.check(c, t["v"], t["i"])
+            if keys & {"v", "ovp"} and t["v"] > t["ovp"]:
+                raise Refused(f"Output {c}: {t['v']:g} V is above its over-voltage limit ({t['ovp']:g} V)")
+            if on[c - 1] and live is not True:
+                raise Refused(f"Output {c} is on; confirm the live change")
+        return now, touched
+
+    def apply(self, changes, live=False, extra=None, dry=False):
+        """Set values on one or more outputs: all are validated before any is written."""
+        changes = {channel(c): clean(w) for c, w in changes.items()}
+
+        def run(check):
+            now, touched = self._plan(changes, live)
+            if dry:
+                return {"ok": True}
+            for c, want in changes.items():
+                raise_ovp = want.get("ovp", 0) > now["ovp"][c - 1]
+                order = (["ovp"] if raise_ovp else []) + ["i", "v"] + \
+                    ([] if raise_ovp else ["ovp"]) + ["ocp_delay", "ocp_on", "rise", "fall"]
+                for k in order:
+                    if k not in want:
+                        continue
+                    cmd, q, tol, _ = SETTINGS[k]
+                    value = f"{want[k]:.4f}" if k != "ocp_on" else str(int(want[k]))
+                    check()
+                    self._command(f"{cmd} {value},(@{c})")
+                    got = self._list(q)
+                    both = k == "v" and c in (2, 3) and touched.keys() >= {2, 3}
+                    for x in (2, 3) if both and "v" in touched[5 - c] and self._flag("OUTP:TRAC?") else (c,):
+                        if abs(got[x - 1] - float(want[k])) > tol:
+                            raise Refused(f"Output {x} reads back {got[x - 1]:g}, not {want[k]:g}")
+            return {"ok": True}
+        return self._write_op(run, extra)
+
+    def set_output(self, ch, on, extra=None):
+        channel(ch)
+        if type(on) is not bool:
+            raise Refused("on must be true or false")
+
+        def switch(check):
+            if on:
+                n = ch - 1
+                self.limits.check(ch, self._list(FAST["set_v"])[n], self._list(FAST["set_i"])[n])
+            check()
+            self._command(f"OUTP {'ON' if on else 'OFF'},(@{ch})")
+            if bool(self._list(FAST["on"])[ch - 1]) != on:
+                raise Refused(f"Output {ch} did not turn {'on' if on else 'off'}")
+            return {"ch": ch, "on": on}
+        return self._write_op(switch, extra)
+
+    def set_track(self, on):
+        if type(on) is not bool:
+            raise Refused("on must be true or false")
+
+        def run(check):
+            if on:
+                if any(self._list(FAST["on"])[1:]):
+                    raise Refused("Turn outputs 2 and 3 off before turning tracking on")
+                v, i = self._list(FAST["set_v"]), self._list(FAST["set_i"])
+                # Output 3 takes output 2's voltage.
+                self.limits.check(3, v[1], i[2])
+                if v[1] > self._list(SLOW["ovp"])[2]:
+                    raise Refused(f"Output 2's {v[1]:g} V is above output 3's over-voltage limit")
+            check()
+            self._command(f"OUTP:TRAC {int(on)}")
+            if self._flag("OUTP:TRAC?") != on:
+                raise Refused("Tracking did not change")
+            return {"track": on}
+        return self._write_op(run)
+
+    def clear_trip(self, ch):
+        """Clear a protection trip, leaving the output off."""
+        channel(ch)
+
+        def clear(check):
+            n = ch - 1
+            if not (self._list(FAST["ovp_trip"])[n] or self._list(FAST["ocp_trip"])[n]):
+                raise Refused(f"Output {ch} is not tripped")
+            rise = self._list(SLOW["rise"])[n]
+            check()
+            # Off first: clearing can restore the pre-fault state.
+            self._command(f"OUTP OFF,(@{ch})")
+            self._command(f"OUTP:PROT:CLE (@{ch})")
+            if self._list(FAST["on"])[n]:
+                self._command(f"OUTP OFF,(@{ch})")
+                raise Refused(f"Output {ch} came back on after clearing; it was turned off again")
+            return rise
+        rise = self._write_op(clear)
+        time.sleep(min(rise, MAX_DELAY))  # without the lock, so all-off is never held up
+
+        def verify(check):
+            n = ch - 1
+            if self._list(FAST["on"])[n] or abs(self._list(FAST["meas_v"])[n]) >= OFF_VOLTS:
+                raise Refused(f"CHECK OUTPUT {ch}: it shows voltage after clearing")
+            return bool(self._list(FAST["ovp_trip"])[n] or self._list(FAST["ocp_trip"])[n])
+        # The trip flags take a second or two to update on this supply.
+        deadline = time.monotonic() + 5
+        while self._write_op(verify):
+            if time.monotonic() > deadline:
+                raise Refused(f"Output {ch} is still tripped; fix the cause first")
+            time.sleep(0.5)
+        return {"ch": ch, "cleared": True}
+
+    def set_beep(self, on):
+        if type(on) is not bool:
+            raise Refused("on must be true or false")
+
+        def run(check):
+            check()
+            self._command(f"SYST:BEEP:STAT {int(on)}")
+            return {"beep": on}
+        return self._write_op(run)
+
+    # -- all off ------------------------------------------------------------
+    def all_off(self):
+        """Turn everything off, ahead of anything else queued.
+
+        The only retried write: switching off twice is safe.
+        """
+        self.before_all_off()
+        with self.gen_lock:
+            self.gen += 1
+        self.urgent.set()
+        try:
+            if not self.lock.acquire(timeout=4 * self.timeout):
+                raise OSError("link busy; all-off NOT sent")
+            try:
+                for attempt in range(2):
+                    try:
+                        self._connect()
+                        self.slow = None
+                        return self._all_off_once(read_delays=attempt == 0)
+                    except (OSError, ValueError):
+                        self._close()
+                        if attempt:
+                            raise
+            finally:
+                self.lock.release()
+        finally:
+            self.urgent.clear()
+
+    def _all_off_once(self, read_delays):
+        falls = self._list(SLOW["fall"]) if read_delays else [0.0] * CHANNELS
+        if not read_delays or any(falls):
+            self._write("OUTP:DEL:FALL 0,(@1:3)")  # or the outputs stay live for the delay
+        self._write("OUTP OFF,(@1:3)")
+        on = [bool(x) for x in self._list(FAST["on"])]
+        deadline = time.monotonic() + 1.5
+        while True:
+            volts = self._list(FAST["meas_v"])
+            if all(abs(x) < OFF_VOLTS for x in volts) or time.monotonic() > deadline:
+                break
+            time.sleep(0.1)
+        for n, d in enumerate(falls):
+            if d:
+                self._write(f"OUTP:DEL:FALL {d:.3f},(@{n + 1})")
+        restored = not any(falls) or self._list(SLOW["fall"]) == falls
+        live = [c for c in CHS if on[c - 1] or abs(volts[c - 1]) >= OFF_VOLTS]
+        return {"off": not live, "still_live": live, "volts": volts,
+                # After a reconnect the old delays are unknown and stay at zero.
+                "delays_kept": read_delays and restored}

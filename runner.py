@@ -1,0 +1,284 @@
+"""Background sampling, CSV logging, presets and ramp/sequence jobs."""
+import csv
+import json
+import math
+import threading
+import time
+from collections import deque
+from datetime import datetime
+
+from supply import Busy, Refused, SETTINGS, channel, clean, number, write_json
+
+LOG_CAP = 50_000_000
+PRESET_KEYS = ("v", "i", "ovp", "ocp_on", "ocp_delay")
+
+
+class Sampler(threading.Thread):
+    def __init__(self, supply, log_dir, period=1.0):
+        super().__init__(daemon=True)
+        self.supply, self.log_dir, self.period = supply, log_dir, period
+        self.lock = threading.Lock()       # one sample at a time
+        self.latest, self.at, self.error = None, 0.0, "no reading yet"
+        self.history = deque(maxlen=1800)
+        self.log_lock = threading.Lock()
+        self.log_file = self.log_path = None
+        self.log_error = ""
+
+    def run(self):
+        while True:
+            start = time.monotonic()
+            try:
+                self.sample()
+            except Exception as e:  # keep sampling whatever happens
+                print("sampler:", e, flush=True)
+            time.sleep(max(0.05, self.period - (time.monotonic() - start)))
+
+    def sample(self):
+        with self.lock:
+            try:
+                s = self.supply.state()
+            except Busy:
+                return
+            except (OSError, ValueError) as e:
+                if not self.error:
+                    print(f"{datetime.now():%H:%M:%S} supply not responding: {e}", flush=True)
+                self.error = f"Supply not responding: {e}"
+                return
+            if self.error and self.latest:
+                print(f"{datetime.now():%H:%M:%S} supply responding again", flush=True)
+            now = time.time()
+            self.latest, self.at, self.error = s, time.monotonic(), ""
+            self.history.append([round(now, 2)] + [c["meas_v"] for c in s["channels"]]
+                                + [c["meas_i"] for c in s["channels"]])
+            self._log(now, s)
+
+    def view(self):
+        if self.error:
+            raise OSError(self.error)
+        if time.monotonic() - self.at > 8:
+            raise OSError("the last reading is too old")
+        return {**self.latest, "log": {"file": self.log_path and self.log_path.name, "error": self.log_error}}
+
+    def since(self, t):
+        return [r for r in list(self.history) if r[0] > t]
+
+    def start_log(self):
+        with self.log_lock:
+            if self.log_file:
+                raise Refused("Already logging")
+            self.log_dir.mkdir(exist_ok=True)
+            self.log_path = self.log_dir / f"edu36311a-{datetime.now():%Y%m%d-%H%M%S}.csv"
+            self.log_file = self.log_path.open("x", newline="", encoding="utf-8")
+            self.log_error = ""
+            csv.writer(self.log_file).writerow(
+                ["time"] + [f"{k}{c}" for c in (1, 2, 3) for k in ("on", "set_v", "set_i", "v", "i")])
+            return {"file": self.log_path.name}
+
+    def stop_log(self):
+        with self.log_lock:
+            name = self.log_path and self.log_path.name
+            if self.log_file:
+                self.log_file.close()
+            self.log_file = self.log_path = None
+            return {"file": name}
+
+    def _log(self, now, s):
+        with self.log_lock:
+            if not self.log_file:
+                return
+            try:
+                row = [datetime.fromtimestamp(now).isoformat(timespec="milliseconds")]
+                for c in s["channels"]:
+                    row += [int(c["on"]), c["set_v"], c["set_i"], c["meas_v"], c["meas_i"]]
+                csv.writer(self.log_file).writerow(row)
+                self.log_file.flush()
+                full = self.log_file.tell() > LOG_CAP
+                if full:
+                    self.log_error = "Log stopped: 50 MB reached"
+            except OSError as e:
+                full, self.log_error = True, f"Log stopped: {e}"
+            if full:
+                try:
+                    self.log_file.close()
+                finally:
+                    self.log_file = self.log_path = None
+
+
+class Presets:
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.Lock()
+        self.data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+    def _name(self, name):
+        if type(name) is not str or not name.strip() or len(name) > 40 or not name.isprintable():
+            raise Refused("A preset name is 1 to 40 printable characters")
+        return name.strip()
+
+    def save(self, name, state, overwrite):
+        name = self._name(name)
+        with self.lock:
+            if name in self.data and overwrite is not True:
+                raise Refused(f"A preset called {name} already exists")
+            if name not in self.data and len(self.data) >= 50:
+                raise Refused("50 presets is the maximum")
+            cfg = {str(c["ch"]): {"v": c["set_v"], "i": c["set_i"], "ovp": c["ovp"],
+                                  "ocp_on": c["ocp_on"], "ocp_delay": c["ocp_delay"]}
+                   for c in state["channels"]}
+            data = {**self.data, name: cfg}
+            write_json(self.path, data)
+            self.data = data
+            return {"presets": data}
+
+    def delete(self, name):
+        with self.lock:
+            if self._name(name) not in self.data:
+                raise Refused("No such preset")
+            data = {k: v for k, v in self.data.items() if k != name.strip()}
+            write_json(self.path, data)
+            self.data = data
+            return {"presets": data}
+
+    def get(self, name):
+        cfg = self.data.get(self._name(name))
+        if cfg is None:
+            raise Refused("No such preset")
+        return {int(c): clean({k: v for k, v in w.items() if k in PRESET_KEYS}) for c, w in cfg.items()}
+
+
+class Stopped(Exception):
+    pass
+
+
+class Runner:
+    """Runs one ramp or sequence at a time."""
+
+    def __init__(self, supply):
+        self.supply = supply
+        self.lock = threading.Lock()
+        self.job = None
+        self.info = {"running": False, "text": ""}
+        supply.before_all_off = self.cancel
+
+    def cancel(self, by_all_off=True):
+        j = self.job
+        if j:
+            j["by_all_off"] = by_all_off
+            j["stop"].set()
+
+    def _check(self, job, gen):
+        def check():
+            # An all-off at any time since the request began also ends the job.
+            if job["stop"].is_set() or gen != self.supply.gen:
+                raise Stopped
+        return check
+
+    def start(self, spec):
+        if type(spec) is not dict:
+            raise Refused("bad job")
+        end = spec.get("end", "hold")
+        if end not in ("hold", "off"):
+            raise Refused("end must be hold or off")
+        live = spec.get("live") is True
+        gen = self.supply.gen
+        job = {"stop": threading.Event(), "end": end}
+        check = self._check(job, gen)
+        if spec.get("kind") == "ramp":
+            work = self._ramp(spec, live, check, job)
+        elif spec.get("kind") == "sequence":
+            work = self._sequence(spec, live, check, job)
+        else:
+            raise Refused("unknown job")
+        with self.lock:
+            if self.job and self.job["thread"].is_alive():
+                raise Refused("Another ramp or sequence is running")
+            job["thread"] = threading.Thread(target=self._run, args=(job, work), daemon=True)
+            self.job = job
+            self.info = {"running": True, "text": "starting", "end": end}
+            job["thread"].start()
+        return self.info
+
+    def _run(self, job, work):
+        text, failed = "finished", False
+        try:
+            work()
+        except Stopped:
+            text = "stopped"
+        except Refused as e:
+            text, failed = f"stopped: {e}", "Cancelled" not in str(e)
+        except Exception as e:
+            text, failed = f"stopped, result unknown: {e}", True
+        if job["end"] == "off" and not job.get("by_all_off"):
+            try:
+                r = self.supply.all_off()
+                text += "; outputs off" if r["off"] else f"; CHECK OUTPUT {r['still_live']}"
+            except Exception as e:
+                text, failed = text + f"; ALL OFF NOT CONFIRMED: {e}", True
+        else:
+            text += "; outputs unchanged" if failed or text == "stopped" else ""
+        self.info = {"running": False, "text": text, "failed": failed}
+
+    def stop(self):
+        self.cancel(by_all_off=False)
+        j = self.job
+        if j:
+            j["thread"].join(5)
+        return self.info
+
+    def _ramp(self, spec, live, check, job):
+        ch, key = channel(spec.get("ch")), spec.get("key")
+        if key not in ("v", "i"):
+            raise Refused("a ramp changes voltage or current")
+        to, seconds = number(spec.get("to")), number(spec.get("seconds"))
+        if not 1 <= seconds <= 3600:
+            raise Refused("a ramp takes 1 to 3600 seconds")
+        self.supply.apply({ch: {key: to}}, live, dry=True)
+        begin = self.supply.state()["channels"][ch - 1]["set_" + key]
+
+        def work():
+            t0 = time.monotonic()
+            while True:
+                check()
+                frac = min(1.0, (time.monotonic() - t0) / seconds)
+                value = begin + (to - begin) * frac
+                self.supply.apply({ch: {key: round(value, 4)}}, live, check)
+                self.info = {"running": True, "end": job["end"],
+                             "text": f"ramp output {ch}: {value:.3f} {SETTINGS[key][3]} ({frac:.0%})"}
+                if frac >= 1:
+                    return
+                job["stop"].wait(0.5)
+        return work
+
+    def _sequence(self, spec, live, check, job):
+        if not live:
+            raise Refused("Confirm that this sequence may change live outputs")
+        steps = spec.get("steps")
+        if type(steps) is not list or not 1 <= len(steps) <= 50:
+            raise Refused("a sequence has 1 to 50 steps")
+        plan = []
+        for s in steps:
+            if type(s) is not dict:
+                raise Refused("bad step")
+            ch = channel(s.get("ch"))
+            want = {k: s[k] for k in ("v", "i") if s.get(k) is not None}
+            want = clean(want) if want else {}
+            on, wait = s.get("on"), number(s.get("wait", 0))
+            if on is not None and type(on) is not bool:
+                raise Refused("on must be true, false or empty")
+            if not 0 <= wait <= 3600:
+                raise Refused("a step waits 0 to 3600 seconds")
+            if want:
+                self.supply.apply({ch: want}, True, dry=True)
+            plan.append((ch, want, on, wait))
+
+        def work():
+            for n, (ch, want, on, wait) in enumerate(plan, 1):
+                check()
+                self.info = {"running": True, "end": job["end"], "text": f"sequence step {n} of {len(plan)}"}
+                if want:
+                    self.supply.apply({ch: want}, True, check)
+                if on is not None:
+                    self.supply.set_output(ch, on, check)
+                job["stop"].wait(wait)
+            check()
+        return work

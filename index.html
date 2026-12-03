@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EDU36311A</title>
+<style>
+  @font-face { font-family: "Ioskeley Mono"; font-weight: 400; src: url(/fonts/IoskeleyMono-Regular.woff2) format("woff2"); }
+  @font-face { font-family: "Ioskeley Mono"; font-weight: 500; src: url(/fonts/IoskeleyMono-Medium.woff2) format("woff2"); }
+  @font-face { font-family: "Ioskeley Mono"; font-weight: 600; src: url(/fonts/IoskeleyMono-SemiBold.woff2) format("woff2"); }
+  @font-face { font-family: "Ioskeley Mono"; font-weight: 700; src: url(/fonts/IoskeleyMono-Bold.woff2) format("woff2"); }
+  /* Colors sampled from the supply's own screen. Dim = normal, hi = selected. */
+  :root { color-scheme: dark; --bg: #000; --card: #181018; --ink: #fff; --dim: #acacac; --line: #525a5a;
+    --off: #838383; --on: #52d66b; --bad: #ff8a80; --edit: #fff; --s1: #ffd500; --s2: #00ff00; --s3: #0094ff; }
+  .card:nth-child(1) { --dimc: #7b6200; --hi: #ffd500; --body: #312000; }
+  .card:nth-child(2) { --dimc: #007b00; --hi: #00ff00; --body: #083110; }
+  .card:nth-child(3) { --dimc: #005a9c; --hi: #0094ff; --body: #182031; }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 1120px; padding: 20px 16px; background: var(--bg); color: var(--ink);
+    font: 15px/1.5 "Ioskeley Mono", ui-monospace, Consolas, monospace; font-variant-numeric: tabular-nums; }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 16px; position: sticky; top: 0;
+    background: var(--bg); padding: 8px 0; z-index: 1; }
+  h1 { font-size: 20px; margin: 0; } header { border-bottom: 2px solid #08c5ff; }
+  #idn { color: var(--dim); font-size: 12px; overflow-wrap: anywhere; }
+  #msg { min-height: 1.5em; margin: 8px 0; font-weight: 500; } #msg.bad { color: var(--bad); } #msg.good { color: var(--on); }
+  #channels { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+  #channels.stale .meas, #channels.stale dl { opacity: .45; }
+  .card { --acc: var(--dimc); background: var(--body); border: 4px solid var(--acc); border-radius: 12px; padding: 0 16px 16px; }
+  .card:focus-within { --acc: var(--hi); }
+  .head { display: flex; justify-content: space-between; align-items: center; font-weight: 700; font-size: 17px;
+    margin: 0 -16px; background: var(--acc); color: #000; padding: 6px 12px; }
+  .status { border: 1px solid #000; border-radius: 5px; padding: 0 8px; }
+  .meas { color: var(--off); } .card.on .meas { color: #fff; }
+  .meas { font-size: 34px; font-weight: 600; line-height: 1.2; margin: 10px 0 14px; white-space: pre; }
+  .row { display: grid; grid-template-columns: 10ch 1fr 2ch; gap: 8px; align-items: center; margin-bottom: 8px; }
+  .row label { color: var(--dim); }
+  .hint { color: var(--dim); font-size: 12px; margin: -6px 0 8px calc(10ch + 8px); }
+  input { width: 100%; min-height: 44px; padding: 0 10px; font: inherit; font-size: 18px; text-align: right; color: var(--ink);
+    background: #000; border: 2px solid var(--acc, var(--line)); border-radius: 4px; }
+  input:focus { background: var(--acc, #000); } .card input:focus { color: #000; outline: none; }
+  input.dirty { border: 2px dashed var(--edit); } input[aria-invalid=true] { border: 2px solid var(--bad); }
+  button { width: 100%; min-height: 44px; padding: 0 14px; font: inherit; font-weight: 600; border-radius: 8px; cursor: pointer;
+    border: 1px solid var(--line); background: #313139; color: var(--ink); margin-top: 8px; }
+  button:disabled { cursor: default; opacity: .45; }
+  button.live:not(:disabled) { border: 2px solid var(--edit); }
+  #alloff { width: auto; margin: 0; background: #b3261e; border-color: #b3261e; color: #fff; padding: 0 22px; white-space: nowrap; }
+  :focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+  dl { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; margin: 14px 0 0; font-size: 13px; }
+  dt { color: var(--dim); } dd { margin: 0; } .trip { color: var(--bad); font-weight: 700; }
+  details { margin-top: 12px; font-size: 13px; } summary { cursor: pointer; min-height: 32px; }
+  details p { color: var(--dim); margin: 4px 0 10px; }
+  .panel { background: var(--card); border: 2px solid var(--line); border-radius: 10px; padding: 12px 16px; margin-top: 16px; }
+  .panel > summary { font-size: 17px; font-weight: 600; } .panel > summary::marker { color: #0094ff; }
+  .tools { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-top: 10px; }
+  .tools label { display: grid; gap: 2px; font-size: 13px; color: var(--dim); } .tools button { width: auto; margin: 0; }
+  .tools input { width: 12ch; } .tools input.wide { width: 22ch; text-align: left; }
+  select { min-height: 44px; font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 0 8px; }
+  .check { display: flex; gap: 10px; align-items: center; min-height: 44px; } .check input { width: 22px; min-height: 22px; accent-color: var(--hi); }
+  .mode { color: #000; font-weight: 700; }
+  #charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+  .chart { position: relative; } .chart svg { width: 100%; height: 220px; display: block; } .chart h3 { font-size: 14px; margin: 8px 0 4px; }
+  .chart text { font: 11px "Ioskeley Mono", monospace; fill: var(--dim); }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 13px; } .key { display: inline-block; width: 18px; height: 3px; vertical-align: middle; margin-right: 6px; }
+  .tip { position: absolute; top: 30px; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px;
+    font-size: 12px; pointer-events: none; display: none; white-space: nowrap; } .tip b { font-weight: 700; }
+  table { border-collapse: collapse; font-size: 12px; } th, td { padding: 2px 12px 2px 0; text-align: right; }
+</style>
+</head>
+<body>
+<header><div><h1>EDU36311A power supply</h1><div id="idn">Connecting…</div></div><button id="alloff">ALL OFF</button></header>
+<p id="msg" role="status"></p>
+<div id="job" hidden><span id="jobtext"></span> <button id="jobstop" style="width:auto">Stop</button>
+  <small id="jobwarn">If this PC or server stops mid-run, outputs stay on at their last values.</small></div>
+<main id="channels"></main>
+<details class="panel" open><summary>Charts and logging</summary>
+  <div class="tools"><label>Time range<select id="span"><option value="60">1 minute</option><option value="300">5 minutes</option><option value="600" selected>10 minutes</option><option value="1800">30 minutes</option></select></label>
+    <button id="log">Start CSV log</button><span id="logname"></span></div>
+  <div id="charts"><div class="chart" id="cv"></div><div class="chart" id="ci"></div></div>
+  <details><summary>Show recent readings as a table</summary><div id="table"></div></details></details>
+<details class="panel"><summary>Presets</summary><div class="tools">
+  <label>Saved preset<select id="preset"></select></label><button id="papply">Apply preset</button><button id="pdel">Delete</button>
+  <label>Save current settings as<input class="wide" id="pname" maxlength="40"></label><button id="psave">Save</button></div></details>
+<details class="panel"><summary>Ramp</summary><div class="tools">
+  <label>Output<select id="rch"><option>1</option><option>2</option><option>3</option></select></label>
+  <label>Change<select id="rkey"><option value="v">Voltage</option><option value="i">Current</option></select></label>
+  <label>To<input id="rto"></label><label>Over (seconds)<input id="rsec" value="10"></label>
+  <label>Afterward<select id="rend"><option value="hold">Hold the value</option><option value="off">Turn all outputs off</option></select></label>
+  <button id="rgo">Start ramp</button></div></details>
+<details class="panel"><summary>Timed sequence</summary><div id="steps"></div>
+  <div class="tools"><button id="addstep">Add step</button><label>Afterward<select id="send"><option value="hold">Leave outputs as they are</option><option value="off">Turn all outputs off</option></select></label>
+  <button id="sgo">Start sequence</button></div></details>
+<details class="panel"><summary>Tracking and beeper</summary><div class="tools">
+  <button id="track"></button><button id="beep"></button></div>
+  <p>Tracking makes outputs 2 and 3 follow each other's voltage. Turning it on sets output 3 to output 2's voltage, and both must be off.</p></details>
+<script>
+const $ = id => document.getElementById(id), root = $('channels');
+let last = null, offline = true, busy = false, epoch = 0, notice = null, linkError = '';
+
+// Strict: the whole text must be a number with an optional unit that fits the field.
+function parseValue(text, unit) {
+  const m = /^\s*(\d+(?:\.\d*)?|\.\d+)\s*([A-Za-z]*)\s*$/.exec(text);
+  if (!m) return null;
+  const u = m[2], scale = u === '' || u === unit || u === unit.toLowerCase() ? 1
+    : u === 'm' + unit || u === 'm' + unit.toLowerCase() ? 0.001 : null;
+  return scale === null ? null : Number(m[1]) * scale;
+}
+async function call(path, body) {
+  let r;
+  try {
+    r = await fetch(path, body === undefined ? undefined
+      : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  } catch { throw Object.assign(new Error('The local server is not running.'), { down: true }); }
+  const j = await r.json();
+  if (!r.ok) throw Object.assign(new Error(j.error), { status: r.status, down: r.status === 502 });
+  return j;
+}
+function show() {
+  const bad = linkError || (notice && notice.bad);
+  $('msg').textContent = linkError || (notice ? notice.text : '');
+  $('msg').className = bad ? 'bad' : 'good';
+}
+const F = { v: ['Voltage', 'V'], i: ['Current', 'A'], ovp: ['OVP limit', 'V'], ocp_delay: ['OCP delay', 's'],
+  rise: ['On delay', 's'], fall: ['Off delay', 's'] };
+const CARD = ['v', 'i', 'ovp', 'ocp_delay', 'rise', 'fall'], STATE = k => k === 'v' || k === 'i' ? 'set_' + k : k;
+const MODE = { 0: 'Off or unregulated', 1: 'CC', 2: 'CV', 3: 'HARDWARE FAULT', 4: 'Protected' };  // 4 is undocumented; seen while tripped
+function card(ch) {
+  const el = document.createElement('section');
+  el.className = 'card';
+  const row = (k, cap) => `<div class="row"><label for="${cap}${k}${ch}">${F[k][0]}</label>
+    <input id="${cap}${k}${ch}" data-${cap || 'set'}="${k}" inputmode="decimal" autocomplete="off"><span>${F[k][1]}</span></div>`;
+  el.innerHTML = `<div class="head"><span>Output ${ch} <span class="mode"></span></span><span class="status"></span></div><div class="meas"></div>
+    ${row('v', '')}<div class="hint" data-hint="v"></div>${row('i', '')}<div class="hint" data-hint="i"></div>
+    <button data-b="apply">Apply</button><button data-b="toggle"></button>
+    <button data-b="clear" hidden>Clear trip (stays off)</button>
+    <dl><dt>Protection trip</dt><dd data-f="trip"></dd><dt>Over-voltage limit</dt><dd data-f="ovp"></dd><dt>Over-current protection</dt><dd data-f="ocp"></dd></dl>
+    <details><summary>Protection and delays</summary>${row('ovp', '')}<div class="check"><input type="checkbox" id="ocp${ch}" data-ocp><label for="ocp${ch}">Over-current protection</label></div>
+    ${row('ocp_delay', '')}<p>A long delay effectively disables over-current protection.</p>${row('rise', '')}${row('fall', '')}
+    <p>Delays are 0 to 10 s. Use Apply above to send changes.</p></details>
+    <details><summary>My limits</summary><p>Highest values this page will send; blank means no limit. These are checked
+    only here. The front panel and other programs ignore them.</p>${row('v', 'cap')}${row('i', 'cap')}
+    <button data-b="caps">Save limits</button></details>`;
+  const b = n => el.querySelector(`[data-b=${n}]`);
+  b('toggle').onclick = () => act(() => call('/api/output', { ch, on: !last.channels[ch - 1].on }),
+    `Output ${ch} switched.`);
+  b('clear').onclick = () => act(() => call('/api/clear', { ch }), `Output ${ch} trip cleared; it is off.`);
+  el.querySelector('[data-ocp]').onchange = e => { e.target.classList.add('dirty'); render(); };
+  b('apply').onclick = () => apply(ch, el);
+  b('caps').onclick = () => saveCaps(ch, el);
+  for (const inp of el.querySelectorAll('input:not([type=checkbox])')) {
+    inp.oninput = () => { inp.classList.add('dirty'); inp.removeAttribute('aria-invalid'); render(); };
+    inp.onkeydown = e => {
+      if (e.key === 'Enter') b(inp.dataset.set ? 'apply' : 'caps').click();
+      if (e.key === 'Escape') { clean(inp); render(); }
+    };
+  }
+  return el;
+}
+const put = (inp, v) => { if (inp.value !== v) inp.value = v; };
+function clean(inp) { inp.classList.remove('dirty'); inp.removeAttribute('aria-invalid'); }
+function read(el, sel, blank) {  // -> {v?, i?} of edited fields, or null if one is invalid
+  const out = {};
+  for (const inp of el.querySelectorAll(`[data-${sel}]`)) {
+    if (sel === 'set' && !inp.classList.contains('dirty')) continue;
+    const k = inp.dataset[sel], empty = blank && inp.value.trim() === '';
+    const x = empty ? null : parseValue(inp.value, F[k][1]);
+    if (x === null && !empty) {
+      inp.setAttribute('aria-invalid', 'true');
+      notice = { bad: true, text: `“${inp.value}” is not a valid ${F[k][0].toLowerCase()}. Try 3.3 or ${F[k][1] === 'V' ? '500mV' : F[k][1] === 'A' ? '500mA' : '0.5'}.` };
+      inp.focus(); show(); return null;
+    }
+    out[k] = x;
+  }
+  return out;
+}
+const isLive = ch => last.channels[ch - 1].on || last.track && ch > 1 && last.channels.slice(1).some(c => c.on);
+const anyOn = () => last.channels.some(c => c.on);
+async function apply(ch, el) {
+  if (busy || offline) return;
+  const vals = read(el, 'set', false), ocp = el.querySelector('[data-ocp]');
+  if (vals && ocp.classList.contains('dirty')) vals.ocp_on = ocp.checked;
+  if (!vals || !Object.keys(vals).length) return;
+  const live = isLive(ch);
+  const ok = await act(() => call('/api/set', { ch, values: vals, live }), `Output ${ch} set and read back.`);
+  if (ok) { el.querySelectorAll('[data-set], [data-ocp]').forEach(clean); render(); }
+}
+async function saveCaps(ch, el) {
+  if (busy || offline) return;
+  const c = read(el, 'cap', true);
+  if (c && await act(() => call('/api/limits', { ch, ...c }), `Limits for output ${ch} saved.`)) {
+    el.querySelectorAll('[data-cap]').forEach(clean); render();
+  }
+}
+async function act(fn, done) {
+  if (busy) return false;
+  busy = true; epoch++; notice = null; render();
+  let ok = true;
+  try { await fn(); notice = { text: done }; } catch (e) { ok = false; notice = { bad: true, text: e.message }; }
+  epoch++;
+  await refresh();
+  busy = false; render();
+  return ok;
+}
+$('alloff').onclick = async () => {  // never waits for anything else
+  epoch++;
+  try {
+    const r = await call('/api/alloff', {});
+    const delays = r.delays_kept ? '' : ' Turn-off delays are now zero.';
+    notice = r.off ? { text: 'All outputs are off.' + delays }
+      : { bad: true, text: `CHECK OUTPUT ${r.still_live.join(', ')}: still shows voltage.` + delays };
+  } catch (e) { notice = { bad: true, text: 'ALL OFF NOT CONFIRMED: ' + e.message }; }
+  epoch++;
+  refresh();
+};
+const val = (id, unit) => { const x = parseValue($(id).value, unit); if (x === null) throw new Error(`“${$(id).value}” is not a valid value.`); return x; };
+// Runs fn inside act(); asks first when outputs are live and the job would change them.
+const ask = (live, text, fn, done) => { if (busy || offline || !last || live && !confirm(text)) return; act(fn, done); };
+$('track').onclick = () => ask(false, '', () => call('/api/track', { on: !last.track }), 'Tracking changed.');
+$('beep').onclick = () => ask(false, '', () => call('/api/beep', { on: !last.beep }), 'Beeper changed.');
+$('log').onclick = () => ask(false, '', () => call('/api/log', { on: !last.log.file }), 'Log changed.');
+$('psave').onclick = async () => {
+  const name = $('pname').value.trim();
+  const overwrite = last && name in last.presets ? confirm(`Replace preset “${name}”?`) : false;
+  if (last && name in last.presets && !overwrite) return;
+  ask(false, '', () => call('/api/preset/save', { name, overwrite }), 'Preset saved.');
+};
+$('pdel').onclick = () => { const name = $('preset').value; if (name && confirm(`Delete preset “${name}”?`)) ask(false, '', () => call('/api/preset/delete', { name }), 'Preset deleted.'); };
+$('papply').onclick = () => { const name = $('preset').value; if (name) ask(anyOn(), 'Some outputs are on. Change them now?', () => call('/api/preset/apply', { name, live: anyOn() }), 'Preset applied.'); };
+$('rgo').onclick = () => { if (!last) return; const ch = +$('rch').value, key = $('rkey').value;
+  ask(isLive(ch), `Output ${ch} is on. Ramp it live?`, async () => call('/api/job/start', { kind: 'ramp', ch, key, to: val('rto', F[key][1]),
+    seconds: val('rsec', 's'), end: $('rend').value, live: isLive(ch) }), 'Ramp started.'); };
+function addStep() {
+  const d = document.createElement('div'); d.className = 'tools';
+  d.innerHTML = `<label>Output<select data-k="ch"><option>1</option><option>2</option><option>3</option></select></label>
+    <label>Voltage (V)<input data-k="v"></label><label>Current (A)<input data-k="i"></label>
+    <label>Switch<select data-k="on"><option value="">No change</option><option value="1">On</option><option value="0">Off</option></select></label>
+    <label>Then wait (s)<input data-k="wait" value="1"></label><button>Remove</button>`;
+  d.querySelector('button').onclick = () => d.remove();
+  $('steps').append(d);
+}
+$('addstep').onclick = addStep; addStep();
+$('sgo').onclick = () => ask(true, 'This sequence can change and turn on outputs. Start it?', async () => {
+  const opt = (x, unit) => { if (!x.value.trim()) return null; const v = parseValue(x.value, unit); if (v === null) throw new Error(`“${x.value}” is not a valid value.`); return v; };
+  const steps = [...$('steps').children].map(d => { const g = k => d.querySelector(`[data-k=${k}]`);
+    return { ch: +g('ch').value, v: opt(g('v'), 'V'), i: opt(g('i'), 'A'), on: g('on').value === '' ? null : g('on').value === '1', wait: opt(g('wait'), 's') ?? 0 }; });
+  return call('/api/job/start', { kind: 'sequence', steps, end: $('send').value, live: true });
+}, 'Sequence started.');
+$('jobstop').onclick = () => call('/api/job/stop', {}).then(refresh, e => { notice = { bad: true, text: e.message }; show(); });
+
+// Charts: one per quantity, three outputs each, drawn as plain SVG.
+let hist = [], tipAt = { cv: null, ci: null };
+const NS = 'http://www.w3.org/2000/svg';
+function svg(tag, at) { const e = document.createElementNS(NS, tag); for (const k in at) e.setAttribute(k, at[k]); return e; }
+function draw(id, off, unit, name) {
+  const box = $(id), W = 480, H = 220, L = 46, R = 8, T = 8, B = 24, span = +$('span').value;
+  if (!box.firstChild) {
+    box.innerHTML = `<h3>${name} (${unit})</h3><div class="legend"></div><div class="plot"></div><div class="tip"></div>`;
+    const move = x => { tipAt[id] = x; draw(id, off, unit, name); };
+    const p = box.querySelector('.plot'); p.tabIndex = 0; p.setAttribute('role', 'img'); p.setAttribute('aria-label', `${name} over time`);
+    p.onpointermove = e => { const r = p.getBoundingClientRect(); move((e.clientX - r.left) / r.width); };
+    p.onpointerleave = p.onblur = () => move(null);
+    p.onkeydown = e => { const d = { ArrowLeft: -.02, ArrowRight: .02 }[e.key]; if (d) { e.preventDefault(); move(Math.min(1, Math.max(0, (tipAt[id] ?? 1) + d))); } };
+  }
+  const end = hist.length ? hist.at(-1)[0] : Date.now() / 1000, t0 = end - span, pts = hist.filter(r => r[0] >= t0);
+  const max = Math.max(unit === 'A' ? 0.01 : 0.1, ...pts.flatMap(r => r.slice(off, off + 3).map(Math.abs))) * 1.1;
+  const X = t => L + (t - t0) / span * (W - L - R), Y = v => T + (1 - Math.max(0, v) / max) * (H - T - B);
+  const el = svg('svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none' });
+  for (const f of [0, .5, 1]) {
+    el.append(svg('line', { x1: L, x2: W - R, y1: Y(max * f), y2: Y(max * f), stroke: 'var(--line)', 'stroke-width': 1 }));
+    const t = svg('text', { x: L - 6, y: Y(max * f) + 4, 'text-anchor': 'end' }); t.textContent = (max * f).toFixed(unit === 'A' ? 3 : 1); el.append(t);
+  }
+  for (const [f, a] of [[0, 'start'], [1, 'end']]) { const t = svg('text', { x: f ? W - R : L, y: H - 6, 'text-anchor': a }); t.textContent = f ? 'now' : `-${span / 60} min`; el.append(t); }
+  for (const c of [0, 1, 2]) {
+    let d = '', prev = 0;
+    for (const r of pts) { d += (r[0] - prev > 6 ? 'M' : 'L') + X(r[0]).toFixed(1) + ' ' + Y(r[off + c]).toFixed(1); prev = r[0]; }
+    if (d) el.append(svg('path', { d, fill: 'none', stroke: `var(--s${c + 1})`, 'stroke-width': 2, 'stroke-dasharray': ['none', '8 4', '2 3'][c], 'vector-effect': 'non-scaling-stroke' }));
+  }
+  const leg = box.querySelector('.legend'); leg.replaceChildren(...[0, 1, 2].map(c => { const s = document.createElement('span');
+    const k = document.createElement('span'); k.className = 'key'; k.style.borderTop = `3px ${['solid', 'dashed', 'dotted'][c]} var(--s${c + 1})`;
+    s.append(k, `Output ${c + 1} ${pts.length ? pts.at(-1)[off + c].toFixed(unit === 'A' ? 4 : 3) : '-'} ${unit}`); return s; }));
+  const tip = box.querySelector('.tip'), at = tipAt[id];
+  if (at !== null && pts.length) {
+    const want = t0 + Math.max(0, (at * W - L)) / (W - L - R) * span;
+    const r = pts.reduce((a, b) => Math.abs(b[0] - want) < Math.abs(a[0] - want) ? b : a);
+    el.append(svg('line', { x1: X(r[0]), x2: X(r[0]), y1: T, y2: H - B, stroke: 'var(--dim)', 'stroke-width': 1 }));
+    tip.style.display = 'block'; tip.style.left = Math.min(70, X(r[0]) / W * 100) + '%';
+    tip.replaceChildren(...[0, 1, 2].map(c => { const p = document.createElement('div'), b = document.createElement('b');
+      b.textContent = r[off + c].toFixed(4) + ' ' + unit; const k = document.createElement('span'); k.className = 'key'; k.style.borderTop = `3px ${['solid', 'dashed', 'dotted'][c]} var(--s${c + 1})`;
+      p.append(k, b, ` output ${c + 1}`); return p; }), new Date(r[0] * 1000).toLocaleTimeString());
+  } else tip.style.display = 'none';
+  box.querySelector('.plot').replaceChildren(el);
+}
+async function charts() {
+  try { hist.push(...await call('/api/history?since=' + (hist.length ? hist.at(-1)[0] : 0))); } catch { return; }
+  const cut = Date.now() / 1000 - 1800; hist = hist.filter(r => r[0] >= cut);
+  draw('cv', 1, 'V', 'Voltage'); draw('ci', 4, 'A', 'Current');
+  const t = document.createElement('table');
+  t.innerHTML = '<tr><th>Time</th><th>V1</th><th>V2</th><th>V3</th><th>A1</th><th>A2</th><th>A3</th></tr>';
+  for (const r of hist.slice(-20).reverse()) { const tr = t.insertRow();
+    [new Date(r[0] * 1000).toLocaleTimeString(), ...r.slice(1).map(x => x.toFixed(4))].forEach(x => tr.insertCell().textContent = x); }
+  $('table').replaceChildren(t);
+}
+$('span').onchange = charts;
+function renderTools() {
+  const off = busy || offline;
+  for (const id of ['track', 'beep', 'log', 'psave', 'papply', 'pdel', 'rgo', 'sgo']) $(id).disabled = off || (id === 'rgo' || id === 'sgo') && last?.job.running;
+  if (!last) return;
+  $('track').textContent = `Turn tracking ${last.track ? 'off' : 'on'}`; $('beep').textContent = `Turn beeper ${last.beep ? 'off' : 'on'}`;
+  $('log').textContent = last.log.file ? 'Stop CSV log' : 'Start CSV log';
+  $('logname').textContent = last.log.error || (last.log.file ? `Writing logs/${last.log.file}` : '');
+  const names = Object.keys(last.presets), sel = $('preset');
+  if ([...sel.options].map(o => o.value).join('\n') !== names.join('\n')) sel.replaceChildren(...names.map(n => new Option(n, n)));
+  $('job').hidden = !last.job.running && !last.job.text;
+  $('jobtext').textContent = (last.job.running ? 'Running: ' : 'Last run: ') + last.job.text;
+  $('jobstop').hidden = $('jobwarn').hidden = !last.job.running;
+}
+function render() {
+  show();
+  root.classList.toggle('stale', offline);
+  renderTools();
+  if (!last) return;
+  $('idn').textContent = last.idn + (last.track ? ' · tracking on' : '');
+  last.channels.forEach((c, n) => {
+    const el = root.children[n] || root.appendChild(card(c.ch));
+    const f = (k, v) => el.querySelector(`[data-f=${k}]`).textContent = v;
+    el.classList.toggle('on', c.on && !offline && !(c.ovp_trip || c.ocp_trip));
+    const tripped = c.ovp_trip || c.ocp_trip;  // the supply still reports a tripped output as on
+    el.querySelector('.status').textContent = offline ? '? Unknown' : tripped ? '▲ TRIPPED' : c.on ? '● On' : '○ Off';
+    el.querySelector('.meas').textContent = c.meas_v.toFixed(3).padStart(7) + ' V\n' + c.meas_i.toFixed(4).padStart(7) + ' A';
+    const cap = last.limits[c.ch];
+    el.querySelector('.mode').textContent = offline || !c.on ? '' : MODE[c.mode] ?? 'mode ' + c.mode;
+    for (const k of CARD) {
+      const inp = el.querySelector(`[data-set=${k}]`), ci = el.querySelector(`[data-cap=${k}]`), h = el.querySelector(`[data-hint=${k}]`);
+      if (!inp.classList.contains('dirty')) put(inp, c[STATE(k)].toFixed(3));
+      if (!ci) continue;
+      if (!ci.classList.contains('dirty')) put(ci, String(cap[k] ?? ''));
+      const [lo, hi] = [last.ranges[k][0][n], last.ranges[k][1][n]];
+      h.textContent = `${lo} to ${hi}` + (cap[k] !== null ? `, my limit ${cap[k]}` : '');
+    }
+    const ocp = el.querySelector('[data-ocp]');
+    if (!ocp.classList.contains('dirty')) ocp.checked = c.ocp_on;
+    const trip = [c.ovp_trip && 'Over-voltage', c.ocp_trip && 'Over-current'].filter(Boolean).join(', ');
+    f('ovp', c.ovp.toFixed(2) + ' V'); f('ocp', c.ocp_on ? 'On' : 'Off'); f('trip', trip || 'None');
+    el.querySelector('[data-b=clear]').hidden = !trip;
+    el.querySelector('[data-b=clear]').disabled = busy || offline;
+    el.querySelector('[data-f=trip]').classList.toggle('trip', !!trip);
+    const a = el.querySelector('[data-b=apply]'), t = el.querySelector('[data-b=toggle]');
+    const live = isLive(c.ch);
+    a.textContent = live ? 'Apply live' : 'Apply'; a.classList.toggle('live', live);
+    a.disabled = busy || offline || !el.querySelector('[data-set].dirty, [data-ocp].dirty');
+    t.textContent = `Turn ${c.on ? 'off' : 'on'} output ${c.ch}`;
+    t.disabled = busy || offline;
+    el.querySelector('[data-b=caps]').disabled = busy || offline;
+  });
+}
+async function refresh() {
+  const started = epoch;
+  try {
+    const s = await call('/api/state');
+    if (started !== epoch) return;
+    last = s; offline = false; linkError = '';
+  } catch (e) {
+    if (e.status !== 503) { offline = true; linkError = e.message; }
+  }
+  render();
+}
+(async function loop() { if (!busy) { await refresh(); await charts(); } setTimeout(loop, 1000); })();
+</script>
+</body>
+</html>
