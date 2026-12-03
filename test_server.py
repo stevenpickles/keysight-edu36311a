@@ -700,6 +700,32 @@ class Tests(unittest.TestCase):
         app.post("/api/output", {"ch": 1, "on": True, "gen": app.state()["gen"]})
         self.assertEqual(self.fake.on, [1, 0, 0])
 
+    def test_pause_for_front_panel(self):
+        app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name)); app.sampler.cycle()
+        app.runner.info = {"running": True, "text": "ramp"}
+        with self.assertRaisesRegex(Refused, "Stop the ramp"):
+            app.post("/api/watch", {"on": False})
+        app.runner.info = {"running": False, "text": ""}
+        r = app.post("/api/watch", {"on": False})
+        self.assertIsNotNone(r["state"]["paused"])
+        self.assertEqual(self.fake.panel, "LOC")  # the keys work while paused
+        n = len(self.fake.log)
+        app.sampler.cycle()
+        self.assertEqual(len(self.fake.log), n)  # not a single query while paused
+        for snap in app.sampler.latest.values():
+            snap["t"] -= 60  # old readings: shown as paused, not as "not responding"
+        self.assertIsNotNone(app.state()["paused"])
+        with self.assertRaisesRegex(Refused, "Resume"):
+            app.post("/api/job/start", {"kind": "ramp"})
+        app.post("/api/alloff", {})  # still works
+        self.assertEqual(self.fake.on, [0, 0, 0])
+        with self.assertRaisesRegex(Refused, "true or false"):
+            app.post("/api/watch", {"on": "yes"})
+        app.post("/api/watch", {"on": True})
+        app.sampler.cycle()
+        self.assertGreater(len(self.fake.log), n)
+        self.assertIsNone(app.state()["paused"])
+
     def test_all_off_between_gen_check_and_write_still_wins(self):
         app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name)); app.sampler.cycle()
         seen = app.state()["gen"]

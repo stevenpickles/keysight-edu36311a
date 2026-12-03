@@ -56,10 +56,14 @@ class Sampler(threading.Thread):
         self.all_at = 0.0      # when every output was last measured
         self.watch_until = {}  # output -> time: keep measuring it after it turns off
         self.on_since, self.cc_since, self.cc_told = {}, {}, set()
+        self.paused_at = None  # when watching was paused (each query interrupts keypad entry on the supply)
         supply.on_snapshot = self.publish_write
 
     def run(self):
         while True:
+            if self.paused_at is not None:
+                time.sleep(0.2)
+                continue
             try:
                 self.cycle()
             except (OSError, ValueError):
@@ -84,6 +88,8 @@ class Sampler(threading.Thread):
 
     def cycle(self):
         with self.lock:
+            if self.paused_at is not None:
+                return
             start = time.monotonic()
             if self.latest["slow"] is None or time.time() - self.latest["slow"]["t"] > 1:
                 self.step("slow")
@@ -196,6 +202,18 @@ class Sampler(threading.Thread):
                     st["wh"] += (w + p["meas_v"] * p["meas_i"]) / 2 * hours
         self.prev_pair = (now, s)
 
+    def pause(self):
+        """Stop querying the supply until resume(). Writes from the page still work."""
+        with self.lock:  # a cycle in progress finishes first
+            if self.paused_at is None:
+                self.paused_at = time.time()
+        return {"paused": self.paused_at}
+
+    def resume(self):
+        self.all_at = 0.0  # measure every output on the next cycle: all readings are old
+        self.paused_at = None
+        return {"paused": None}
+
     def reset_stats(self):
         with self.pub:
             self.stats, self.stats_since = new_stats(), time.time()
@@ -203,17 +221,18 @@ class Sampler(threading.Thread):
 
     def view(self):
         with self.pub:
-            if self.error:
+            paused = self.paused_at
+            if self.error and paused is None:
                 raise OSError(self.error)
             now = time.time()
             for k, snap in self.latest.items():
                 if snap is None:
                     raise OSError("no reading yet")
-                if now - snap["t"] > self.MAX_AGE[k]:
+                if paused is None and now - snap["t"] > self.MAX_AGE[k]:
                     raise OSError(f"the last {'measurement' if k in 'vi' else k} reading is too old")
             L = self.latest
             s = self.supply.compose(L["status"], L["slow"], L["v"]["values"], L["i"]["values"])
-            return {**s, "boot": self.boot, "stats": self.stats, "stats_since": self.stats_since,
+            return {**s, "boot": self.boot, "paused": paused, "stats": self.stats, "stats_since": self.stats_since,
                     "events": list(self.events)[-30:],
                     "log": {"file": self.log_path and self.log_path.name, "error": self.log_error}}
 

@@ -237,6 +237,17 @@ try {
   await holdOn(3); await until(async () => (await text(`${card(3)} .status`)).includes('ON'));
   await press('#alloff'); check('ALL OFF acts on mouse down', await until(async () => /All outputs are off/.test(await msg())), await msg());
   await release('#alloff');
+
+  // Pause for the front panel, then resume.
+  await until(async () => !(await ev('document.getElementById("pause").disabled')));
+  await click('#pause');
+  check('pause shows paused', await until(async () => (await text('#pause')) === 'Resume watching'
+    && (await text(`${card(1)} .status`)).includes('Paused') && /Paused/.test(await msg())), `${await text('#pause')} / ${await msg()}`);
+  await sleep(3500);  // past the age at which the page would otherwise say "not responding"
+  check('stays paused, not "not responding"', (await text(`${card(1)} .status`)).includes('Paused') && !/not respond|too old/i.test(await msg()), await msg());
+  await click('#pause');
+  check('resume watches again', await until(async () => (await text('#pause')) === 'Pause for front panel'
+    && (await text(`${card(1)} .status`)).includes('Off'), 8000), `${await text('#pause')} / ${await text(`${card(1)} .status`)}`);
   if (process.argv[2]) { await ev('document.querySelectorAll("details").forEach(d => d.open = true)'); await sleep(1200);
     const s = await cmd('Page.captureScreenshot', { captureBeyondViewport: true }); writeFileSync(process.argv[2], Buffer.from(s.data, 'base64')); }
   check('no script errors', errors.length === 0, JSON.stringify(errors));
