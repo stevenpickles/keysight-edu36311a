@@ -7,7 +7,7 @@ import time
 from collections import deque
 from datetime import datetime
 
-from supply import Busy, Refused, SETTINGS, channel, clean, number, write_json
+from supply import Refused, SETTINGS, channel, clean, number, write_json
 
 LOG_CAP = 50_000_000
 PRESET_KEYS = ("v", "i", "ovp", "ocp_on", "ocp_delay")
@@ -23,55 +23,133 @@ def new_stats():
 
 
 class Sampler(threading.Thread):
-    def __init__(self, supply, log_dir, period=1.0):
+    """Reads the supply continuously and publishes the newest readings.
+
+    Status (on/off, set values, trips, CV/CC, tracking) is read every ~0.2 s and after every write;
+    voltage and current take ~0.7 s to measure, so they arrive about once a second. Each reading is
+    numbered under the supply's lock, so an older one never replaces a newer one.
+    """
+
+    MAX_AGE = {"status": 3, "slow": 10, "v": 10, "i": 10}  # seconds before the page shows "not responding"
+    ALL_EVERY = 4  # seconds between measuring outputs that are off (their residual voltage)
+
+    def __init__(self, supply, log_dir, period=1.0, status_every=0.2):
         super().__init__(daemon=True)
-        self.supply, self.log_dir, self.period = supply, log_dir, period
-        self.lock = threading.Lock()       # one sample at a time
-        self.latest, self.at, self.error = None, 0.0, "no reading yet"
+        self.supply, self.log_dir, self.period, self.status_every = supply, log_dir, period, status_every
+        self.lock = threading.Lock()       # one cycle at a time
+        self.pub = threading.Lock()        # guards the published readings
+        self.latest = {"status": None, "slow": None, "v": None, "i": None}
+        self.error = "no reading yet"
+        self.boot = int(time.time() * 1000)  # lets the page notice a server restart
         self.history = deque(maxlen=1800)
         self.log_lock = threading.Lock()
         self.log_file = self.log_path = None
         self.log_error = ""
         self.stats, self.stats_since = new_stats(), time.time()
-        self.events, self.event_id = deque(maxlen=200), 0
-        self.prev = None  # previous good sample: (time, state)
+        self.events, self.event_id, self.event_last = deque(maxlen=200), 0, {}
+        self.prev_pair = None  # previous valid measurement: (time, state)
+        self.all_at = 0.0      # when every output was last measured
+        supply.on_snapshot = self.publish_write
 
     def run(self):
         while True:
-            start = time.monotonic()
             try:
-                self.sample()
+                self.cycle()
+            except (OSError, ValueError):
+                time.sleep(0.5)
             except Exception as e:  # keep sampling whatever happens
                 print("sampler:", e, flush=True)
-            time.sleep(max(0.05, self.period - (time.monotonic() - start)))
+                time.sleep(0.5)
 
-    def sample(self):
+    def step(self, which, chans=(1, 2, 3)):
+        try:
+            snap = self.supply.read(which, chans)
+        except (OSError, ValueError) as e:
+            if not self.error:
+                print(f"{datetime.now():%H:%M:%S} supply not responding: {e}", flush=True)
+            self.error = f"Supply not responding: {e}"
+            raise
+        if self.error and self.error != "no reading yet":
+            print(f"{datetime.now():%H:%M:%S} supply responding again", flush=True)
+        self.error = ""
+        self.publish(which, snap)
+        return snap
+
+    def cycle(self):
         with self.lock:
-            try:
-                s = self.supply.state()
-            except Busy:
-                return
-            except (OSError, ValueError) as e:
-                if not self.error:
-                    print(f"{datetime.now():%H:%M:%S} supply not responding: {e}", flush=True)
-                self.error = f"Supply not responding: {e}"
-                return
-            if self.error and self.latest:
-                print(f"{datetime.now():%H:%M:%S} supply responding again", flush=True)
-            now = time.time()
-            self._track(now, s)
-            self.latest, self.at, self.error = s, time.monotonic(), ""
-            self.history.append([round(now, 2)] + [c["meas_v"] for c in s["channels"]]
-                                + [c["meas_i"] for c in s["channels"]])
-            self._log(now, s)
+            start = time.monotonic()
+            if self.latest["slow"] is None or time.time() - self.latest["slow"]["t"] > 1:
+                self.step("slow")
+            before = self.step("status")
+            # Measuring loads the supply, so measure only outputs that are on, and all of them now and then.
+            chans = [c["ch"] for c in before["channels"] if c["on"]]
+            if time.monotonic() - self.all_at > self.ALL_EVERY or self.latest["v"] is None:
+                chans, self.all_at = [1, 2, 3], time.monotonic()
+            if chans:
+                v = self.step("v", chans)
+                self.step("status")
+                i = self.step("i", chans)
+                self._pair(before, v, i, self.step("status"))
+            while time.monotonic() - start < self.period:
+                time.sleep(self.status_every)
+                self.step("status")
+
+    def publish(self, kind, snap):
+        with self.pub:
+            cur = self.latest[kind]
+            if cur is not None and snap["seq"] <= cur["seq"]:
+                return  # a newer reading is already published
+            if kind in ("v", "i"):  # merge a partial measurement into the last full one
+                values = list(cur["values"]) if cur else [0.0, 0.0, 0.0]
+                for c, x in zip(snap["chans"], snap["values"]):
+                    values[c - 1] = x
+                snap = {**snap, "values": values}
+            self.latest[kind] = snap
+            if kind == "status" and cur is not None:
+                self._events(cur, snap)
+
+    def publish_write(self, status, slow):
+        """Readings taken inside a write's lock hold (called by Supply)."""
+        self.publish("status", status)
+        if slow is not None:
+            self.publish("slow", slow)
 
     def _event(self, t, ch, kind, text):
+        # CC/CV can flap; one event per output and kind every 5 s. Trips always count.
+        if kind != "trip" and t - self.event_last.get((ch, kind), 0) < 5:
+            return
+        self.event_last[(ch, kind)] = t
         self.event_id += 1
         self.events.append({"id": self.event_id, "t": round(t, 2), "ch": ch, "kind": kind, "text": text})
 
-    def _track(self, now, s):
-        """Energy and min/max while outputs are on, and events on state changes."""
-        prev_t, prev = self.prev or (None, None)
+    def _events(self, prev, now):
+        t = now["t"]
+        for p, c in zip(prev["channels"], now["channels"]):
+            for k, name in (("ovp_trip", "over-voltage"), ("ocp_trip", "over-current")):
+                if c[k] and not p[k]:
+                    self._event(t, c["ch"], "trip", f"Output {c['ch']} tripped: {name} protection")
+            if c["on"] and c["mode"] == 1 and (p["mode"] != 1 or not p["on"]):
+                self._event(t, c["ch"], "cc", f"Output {c['ch']} is at its current limit (CC)")
+            if c["on"] and c["mode"] == 2 and p["on"] and p["mode"] == 1:
+                self._event(t, c["ch"], "info", f"Output {c['ch']} is back in CV")
+            if c["mode"] == 3 and p["mode"] != 3:
+                self._event(t, c["ch"], "trip", f"Output {c['ch']} reports a hardware fault")
+
+    def _pair(self, before, v, i, after):
+        """History, log and totals from one voltage+current pair, if nothing changed during it."""
+        if before["writes"] != after["writes"] or \
+                [c["on"] for c in before["channels"]] != [c["on"] for c in after["channels"]]:
+            return  # a write or a front-panel switch happened mid-pair: V and I may not belong together
+        slow = self.latest["slow"]
+        if slow is None:
+            return
+        with self.pub:  # the merged values: fresh for the outputs measured, recent for the rest
+            mv, mi = list(self.latest["v"]["values"]), list(self.latest["i"]["values"])
+        s = self.supply.compose(after, slow, mv, mi)
+        now = after["t"]
+        self.history.append([round(now, 2)] + mv + mi)
+        self._log(now, s)
+        prev_t, prev = self.prev_pair or (None, None)
         for c in s["channels"]:
             n, st = c["ch"] - 1, self.stats[c["ch"] - 1]
             w = c["meas_v"] * c["meas_i"]
@@ -83,31 +161,28 @@ class Sampler(threading.Thread):
                     hours = (now - prev_t) / 3600
                     st["ah"] += (c["meas_i"] + p["meas_i"]) / 2 * hours
                     st["wh"] += (w + p["meas_v"] * p["meas_i"]) / 2 * hours
-            if prev:
-                p = prev["channels"][n]
-                for k, name in (("ovp_trip", "over-voltage"), ("ocp_trip", "over-current")):
-                    if c[k] and not p[k]:
-                        self._event(now, c["ch"], "trip", f"Output {c['ch']} tripped: {name} protection")
-                if c["on"] and c["mode"] == 1 and (p["mode"] != 1 or not p["on"]):
-                    self._event(now, c["ch"], "cc", f"Output {c['ch']} is at its current limit (CC)")
-                if c["on"] and c["mode"] == 2 and p["on"] and p["mode"] == 1:
-                    self._event(now, c["ch"], "info", f"Output {c['ch']} is back in CV")
-                if c["mode"] == 3 and p["mode"] != 3:
-                    self._event(now, c["ch"], "trip", f"Output {c['ch']} reports a hardware fault")
-        self.prev = (now, s)
+        self.prev_pair = (now, s)
 
     def reset_stats(self):
-        with self.lock:
+        with self.pub:
             self.stats, self.stats_since = new_stats(), time.time()
             return {"since": self.stats_since}
 
     def view(self):
-        if self.error:
-            raise OSError(self.error)
-        if time.monotonic() - self.at > 8:
-            raise OSError("the last reading is too old")
-        return {**self.latest, "stats": self.stats, "stats_since": self.stats_since,
-                "events": list(self.events)[-30:], "log": {"file": self.log_path and self.log_path.name, "error": self.log_error}}
+        with self.pub:
+            if self.error:
+                raise OSError(self.error)
+            now = time.time()
+            for k, snap in self.latest.items():
+                if snap is None:
+                    raise OSError("no reading yet")
+                if now - snap["t"] > self.MAX_AGE[k]:
+                    raise OSError(f"the last {'measurement' if k in 'vi' else k} reading is too old")
+            L = self.latest
+            s = self.supply.compose(L["status"], L["slow"], L["v"]["values"], L["i"]["values"])
+            return {**s, "boot": self.boot, "stats": self.stats, "stats_since": self.stats_since,
+                    "events": list(self.events)[-30:],
+                    "log": {"file": self.log_path and self.log_path.name, "error": self.log_error}}
 
     def since(self, t):
         return [r for r in list(self.history) if r[0] > t]
@@ -311,7 +386,7 @@ class Runner:
         if not 1 <= seconds <= 3600:
             raise Refused("a ramp takes 1 to 3600 seconds")
         self.supply.apply({ch: {key: to}}, live, dry=True)
-        begin = self.supply.state()["channels"][ch - 1]["set_" + key]
+        begin = self.supply.read_value(ch, key)
 
         def work():
             t0 = time.monotonic()

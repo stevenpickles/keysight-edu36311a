@@ -30,8 +30,11 @@ class App:
                 "job": self.runner.info}
 
     def fresh(self, result):
-        self.sampler.sample()  # so the next /api/state shows the change
-        return result
+        """Attach the newest state: the write already published a reading taken inside its own lock hold."""
+        try:
+            return {**result, "state": self.state()}
+        except OSError:
+            return result
 
     def apply_preset(self, r):
         return self.supply.apply(preset_changes(self.presets.get(r.get("name"))), r.get("live", False))

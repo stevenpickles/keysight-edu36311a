@@ -53,25 +53,32 @@ can also set the supply's own OVP just above the voltage limit (5% or 0.2 V, rou
 Planned 2026-12-02, reviewed by Fable (verdict: build with changes; all changes adopted). The review's
 cuts: *SAV/*RCL, triggered changes, display control.
 
-## Latency plan (2026-12-02, draft for review)
-Measured on the supply, one client, median of 5 (ms): simple queries (OUTP?, VOLT?, trips, ISUM, TRAC,
-SYST:ERR?) 6-9; compound "OUTP? (@1:3);:VOLT:PROT:TRIP? (@1:3);:CURR:PROT:TRIP? (@1:3)" 10, reply
-"0,0,0;0,0,0;0,0,0"; MEAS:VOLT? (@1:3) 255; MEAS:CURR? (@1:3) 410-460; MEAS:VOLT? (@1) 115;
-OUTP OFF + OUTP? 22; OUTP OFF + *OPC? 16. No FETCh (rejected -113), so every reading is a new measurement.
+## Latency (2026-12-02, built after Fable's review: build with changes)
+Before: clicks took 1-4 s to confirm; front-panel changes reached the page in up to ~3 s.
+After, on this supply: switching an output median 130-220 ms, max ~0.8 s; status refresh ~0.2 s
+(max ~0.7 s); the page polls every 0.25 s and also takes the state returned by each write.
 
-Today: Sampler.sample() holds the lock for one full state read (~0.9 s: two MEAS + ~15 small queries;
-slow settings every 5 s). A write waits for the lock (up to ~0.9 s), runs (~60 ms incl. error drain and
-read-back), then App.fresh() takes a whole new sample (~0.9 s) before the HTTP reply. The page polls
-/api/state every 1 s. Front-panel changes reach the page in up to ~3 s; clicks take 1-4 s.
+How:
+- Status (on/off, set values, trips, CV/CC, tracking) is one combined query (~33 ms); settings
+  (OVP, OCP, delays, beeper, front panel) another (~76 ms). A reply with the wrong number of parts closes
+  the connection: on a failing part the supply cuts the reply short, or answers late into the next query.
+- The sampler takes the lock per reading and gives way to waiting writers, before and after taking the
+  lock (Python's lock is not fair). Writes and all-off hold the lock for their whole operation.
+- Every reading and write is numbered under the lock; an older reading never replaces a newer one, and
+  the page ignores states older than the one shown. Writes publish a status read inside their own lock
+  hold and return it in the reply. Switching an output uses 2-3 round trips (limit check; command;
+  error check and status in one reply).
+- Only outputs that are on are measured each cycle (0.1-0.15 s each); all three every 4 s.
+- Energy, min/max, history and CSV rows come only from voltage+current pairs with no write and no
+  on/off change between them. CSV rows: about one per second while an output is on, one per 4 s
+  when all are off.
+- CC/CV events are limited to one per output per 5 s. A server restart resets the page's alert state.
+- Fable's advice not to use Server-Sent Events was followed: each open tab would hold one of the browser's
+  ~6 connections per site and could block ALL OFF.
 
-Plan:
-1. Split the read: a status read every 0.2 s (one compound query: OUTP?, VOLT?, CURR?, both TRIP?,
-   ISUM1-3, TRAC?, ~15 ms) and a measurement read about once a second (MEAS:VOLT?, MEAS:CURR?).
-2. Take the lock per query, not per sample, so a write waits for at most one MEAS (~0.45 s).
-3. Writes reply as soon as their own read-back confirms; the next status read (0.2 s) shows it everywhere.
-   Drop App.fresh()'s full sample.
-4. Push updates to the page with Server-Sent Events (/api/events) instead of 1 s polling; keep polling as
-   a fallback.
-5. The page shows the pending action at once ("Turning on…") until the server confirms.
-Unchanged: validation, read-back, error check, all-off generation counter and priority, CSV log rows
-(one per measurement), history, totals and alert events.
+Found while building:
+- After a measurement the supply is sometimes slow to answer (60-400 ms per query instead of ~8 ms).
+- A new connection can receive a reply meant for an earlier client; the server skips replies until it
+  sees the identity string.
+- ALL OFF sends OFF at once, but its reply waits up to 1.5 s for outputs to fall below 0.5 V; with no
+  load connected that discharge is slow.

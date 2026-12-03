@@ -21,6 +21,11 @@ SLOW = {
     "rise": "OUTP:DEL:RISE? (@1:3)", "fall": "OUTP:DEL:FALL? (@1:3)",
 }
 FLAGS = {"on", "ocp_on", "ovp_trip", "ocp_trip"}
+# Combined queries: one round trip each (status ~33 ms, settings ~76 ms on this supply).
+STATUS_Q = ";:".join([FAST[k] for k in ("on", "set_v", "set_i", "ovp_trip", "ocp_trip")]
+                     + [f"STAT:QUES:INST:ISUM{c}:COND?" for c in CHS] + ["OUTP:TRAC?"])
+SLOW_KEYS = ("ovp", "ocp_on", "ocp_delay", "rise", "fall")
+SLOW_Q = ";:".join([SLOW[k] for k in SLOW_KEYS] + ["SYST:BEEP:STAT?", "SYST:COMM:RLST?"])
 # key: (set command, read-back query, tolerance, unit)
 SETTINGS = {
     "v": ("VOLT", FAST["set_v"], 0.002, "V"),
@@ -46,6 +51,19 @@ def number(x):
     if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
         raise Refused("expected a finite number")
     return float(x)
+
+
+def nums(part):
+    values = [float(x) for x in part.split(",")]
+    if len(values) != CHANNELS:
+        raise ValueError(f"expected {CHANNELS} values, got {part!r}")
+    return values
+
+
+def flag(part):
+    if part.lstrip("+") not in ("0", "1"):
+        raise ValueError(f"expected 0 or 1, got {part!r}")
+    return part.lstrip("+") == "1"
 
 
 def channel(x):
@@ -121,8 +139,11 @@ class Supply:
         self.buf = b""
         self.idn = None
         self.ranges = None
-        self.slow = None
-        self.slow_at = 0.0
+        self.seq = 0          # numbers every read and write, in lock order
+        self.writes = 0       # counts writes, so a reading can tell if one happened meanwhile
+        self.waiting = 0      # writers waiting for the lock; readers give way to them
+        self._snapped = False  # set when a write already published its own status
+        self.on_snapshot = lambda status, slow: None  # set by the sampler
 
     # -- link ---------------------------------------------------------------
     def _close(self):
@@ -131,12 +152,16 @@ class Supply:
         self.sock = None
         self.buf = b""
         self.idn = None
-        self.slow = None
 
     def _connect(self):
         if self.sock is None:
             self.sock = socket.create_connection(self.addr, timeout=self.timeout)
+            # The supply can hand a new connection replies meant for an earlier one; skip them.
             self.idn = self._query("*IDN?")
+            for _ in range(5):
+                if self.idn.startswith("Keysight"):
+                    break
+                self.idn = self._line()
             if "EDU36311A" not in self.idn:
                 raise OSError(f"unexpected instrument: {self.idn}")
             self.ranges = {
@@ -150,6 +175,9 @@ class Supply:
 
     def _query(self, cmd):
         self._write(cmd)
+        return self._line()
+
+    def _line(self):
         while b"\n" not in self.buf:
             chunk = self.sock.recv(4096)
             if not chunk:
@@ -176,8 +204,42 @@ class Supply:
             found.append(line)
         return found
 
-    def _locked(self, fn):
-        with self.lock:
+    def _groups(self, cmd, n):
+        """A combined query's reply, which must have exactly n parts.
+
+        A failing part makes the supply cut the reply short, or answer late into the next
+        query, so any other count means the stream can no longer be trusted.
+        """
+        parts = self._query(cmd).split(";")
+        if len(parts) != n:
+            raise ValueError(f"expected {n} replies, got {len(parts)}")
+        return parts
+
+    def _gate(self):
+        """Readers wait while a write or all-off wants the lock (the lock itself is not fair)."""
+        deadline = time.monotonic() + 5
+        while (self.urgent.is_set() or self.waiting) and time.monotonic() < deadline:
+            time.sleep(0.005)
+
+    def _locked(self, fn, writer=False):
+        if writer:
+            with self.gen_lock:
+                self.waiting += 1
+            try:
+                self.lock.acquire()
+            finally:
+                with self.gen_lock:
+                    self.waiting -= 1
+        else:
+            while True:
+                self._gate()
+                self.lock.acquire()
+                # The lock is not fair: if a writer queued while we waited, let it go first.
+                if not (self.urgent.is_set() or self.waiting):
+                    break
+                self.lock.release()
+                time.sleep(0.002)
+        try:
             try:
                 self._connect()
                 return fn()
@@ -185,8 +247,10 @@ class Supply:
                 # A late reply would desynchronize the stream, so start over.
                 self._close()
                 raise
+        finally:
+            self.lock.release()
 
-    def _write_op(self, fn, extra=None):
+    def _write_op(self, fn, extra=None, slow=True):
         """Run a write; refuse it if all-off was requested after it began.
 
         `extra` is a further check (a job's own stop flag).
@@ -203,9 +267,26 @@ class Supply:
             check()
             self._errors()  # start from an empty queue so errors are ours
             check()
-            self.slow = None  # re-read settings after any write
-            return fn(check)
-        return self._locked(guarded)
+            self.writes += 1
+            self.seq += 1
+            self._snapped = False
+            try:
+                result = fn(check)
+            except Refused:
+                if not self._snapped:
+                    self._snapshot(slow)  # the link is fine; show what the supply is doing now
+                raise
+            if not self._snapped:
+                self._snapshot(slow)
+            return result
+        return self._locked(guarded, writer=True)
+
+    def _snapshot(self, slow=True):
+        """Read status (and settings) inside the write's own lock hold, so the page sees the result."""
+        try:
+            self.on_snapshot(self._read_status(), self._read_slow() if slow else None)
+        except (OSError, ValueError):
+            self._close()  # the write itself is done; the sampler will reconnect
 
     def _command(self, cmd):
         self._write(cmd)
@@ -214,31 +295,57 @@ class Supply:
             raise Refused(f"Supply rejected {cmd}: {'; '.join(errors)}")
 
     # -- reading ------------------------------------------------------------
+    def _stamp(self, d):
+        self.seq += 1
+        return {"seq": self.seq, "t": time.time(), "writes": self.writes, "idn": self.idn, **d}
+
+    def _read_status(self):
+        return self._status_from(self._groups(STATUS_Q, 9))
+
+    def _status_from(self, p):
+        on, set_v, set_i, ovp_t, ocp_t = (nums(x) for x in p[:5])
+        mode = [int(float(x)) for x in p[5:8]]
+        chans = [{"ch": c, "on": bool(on[n]), "set_v": set_v[n], "set_i": set_i[n], "ovp_trip": bool(ovp_t[n]),
+                  "ocp_trip": bool(ocp_t[n]), "mode": mode[n]} for n, c in enumerate(CHS)]
+        return self._stamp({"track": flag(p[8]), "channels": chans})
+
+    def _read_slow(self):
+        p = self._groups(SLOW_Q, 7)
+        v = {k: nums(x) for k, x in zip(SLOW_KEYS, p)}
+        chans = [{k: bool(v[k][n]) if k in FLAGS else v[k][n] for k in SLOW_KEYS} for n in range(CHANNELS)]
+        return self._stamp({"beep": flag(p[5]), "panel": p[6], "channels": chans})
+
+    def _read_meas(self, kind, chans=CHS):
+        """Measure some outputs; each one costs the supply about 0.1 to 0.15 s."""
+        chans = list(chans)
+        where = "1:3" if chans == [1, 2, 3] else ",".join(map(str, chans))
+        reply = self._query(f"MEAS:{'VOLT' if kind == 'v' else 'CURR'}? (@{where})")
+        values = [float(x) for x in reply.split(",")]
+        if len(values) != len(chans):
+            raise ValueError(f"expected {len(chans)} measurements, got {reply!r}")
+        return self._stamp({"chans": chans, "values": values})
+
+    def read(self, which, chans=CHS):
+        """One reading: "status", "slow", "v" or "i". Gives way to writers first."""
+        fn = {"status": self._read_status, "slow": self._read_slow,
+              "v": lambda: self._read_meas("v", chans), "i": lambda: self._read_meas("i", chans)}[which]
+        return self._locked(fn)
+
+    def read_value(self, ch, key):
+        return self._locked(lambda: self._list(FAST["set_" + key])[ch - 1])
+
+    def compose(self, status, slow, v, i):
+        """The page's view of the supply from separate readings."""
+        channels = [{**sc, **slow["channels"][n], "meas_v": v[n], "meas_i": i[n]}
+                    for n, sc in enumerate(status["channels"])]
+        return {"idn": status["idn"], "seq": status["seq"], "track": status["track"], "beep": slow["beep"],
+                "panel": slow["panel"], "channels": channels, "ranges": self.ranges, "limits": self.limits.data}
+
     def state(self):
+        """Everything at once (tests and tools; the page uses the sampler)."""
         def read():
-            def get(queries):
-                out = {}
-                for k, q in queries.items():
-                    if self.urgent.is_set():
-                        raise Busy
-                    out[k] = self._list(q)
-                return out
-            if self.slow is None or time.monotonic() - self.slow_at > 5:
-                slow = get(SLOW)
-                slow["beep"] = self._flag("SYST:BEEP:STAT?")
-                slow["panel"] = self._query("SYST:COMM:RLST?")
-                self.slow, self.slow_at = slow, time.monotonic()
-            data = {**get(FAST), **self.slow}
-            mode = [int(float(self._query(f"STAT:QUES:INST:ISUM{c}:COND?"))) for c in CHS]
-            track = self._flag("OUTP:TRAC?")
-            keys = [k for k in data if k not in ("beep", "panel")]
-            channels = [
-                {"ch": c, "mode": mode[c - 1],
-                 **{k: bool(data[k][c - 1]) if k in FLAGS else data[k][c - 1] for k in keys}}
-                for c in CHS
-            ]
-            return {"idn": self.idn, "track": track, "beep": data["beep"], "panel": data["panel"], "channels": channels,
-                    "ranges": self.ranges, "limits": self.limits.data}
+            st, sl = self._read_status(), self._read_slow()
+            return self.compose(st, sl, self._read_meas("v")["values"], self._read_meas("i")["values"])
         return self._locked(read)
 
     # -- settings -----------------------------------------------------------
@@ -305,15 +412,23 @@ class Supply:
             raise Refused("on must be true or false")
 
         def switch(check):
+            # Few round trips: each can take 0.1 to 0.4 s when the supply is busy measuring.
             if on:
-                n = ch - 1
-                self.limits.check(ch, self._list(FAST["set_v"])[n], self._list(FAST["set_i"])[n])
+                v, i = self._groups(f"VOLT? (@{ch});:CURR? (@{ch})", 2)
+                self.limits.check(ch, float(v), float(i))
             check()
-            self._command(f"OUTP {'ON' if on else 'OFF'},(@{ch})")
-            if bool(self._list(FAST["on"])[ch - 1]) != on:
+            self._write(f"OUTP {'ON' if on else 'OFF'},(@{ch})")
+            # The error check and the new status in one reply.
+            parts = self._groups("SYST:ERR?;:" + STATUS_Q, 10)
+            if not parts[0].lstrip("+").startswith("0,"):
+                raise Refused(f"Supply rejected OUTP {'ON' if on else 'OFF'}: {'; '.join([parts[0]] + self._errors())}")
+            status = self._status_from(parts[1:])
+            self.on_snapshot(status, None)
+            self._snapped = True
+            if status["channels"][ch - 1]["on"] != on:
                 raise Refused(f"Output {ch} did not turn {'on' if on else 'off'}")
             return {"ch": ch, "on": on}
-        return self._write_op(switch, extra)
+        return self._write_op(switch, extra, slow=False)
 
     def set_track(self, on):
         if type(on) is not bool:
@@ -410,8 +525,11 @@ class Supply:
                 for attempt in range(2):
                     try:
                         self._connect()
-                        self.slow = None
-                        return self._all_off_once(read_delays=attempt == 0)
+                        self.writes += 1
+                        self.seq += 1
+                        result = self._all_off_once(read_delays=attempt == 0)
+                        self._snapshot()
+                        return result
                     except (OSError, ValueError):
                         self._close()
                         if attempt:

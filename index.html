@@ -113,7 +113,7 @@
   <p>Tracking makes outputs 2 and 3 follow each other's voltage. Turning it on sets output 3 to output 2's voltage, and both must be off.</p></details>
 <script>
 const $ = id => document.getElementById(id), root = $('channels');
-let last = null, offline = true, busy = false, epoch = 0, notice = null, linkError = '';
+let last = null, offline = true, busy = false, epoch = 0, notice = null, linkError = '', pending = {};
 
 // Strict: the whole text must be a number with an optional unit that fits the field.
 function parseValue(text, unit) {
@@ -162,8 +162,9 @@ function card(ch) {
     <div class="check"><input type="checkbox" id="covp${ch}" data-capovp checked><label for="covp${ch}">Also set the over-voltage limit just above my voltage limit (5% or 0.2 V)</label></div>
     <button data-b="caps">Save limits</button></details>`;
   const b = n => el.querySelector(`[data-b=${n}]`);
-  b('toggle').onclick = () => act(() => call('/api/output', { ch, on: !last.channels[ch - 1].on }),
-    `Output ${ch} switched.`);
+  b('toggle').onclick = () => { const on = !last.channels[ch - 1].on;
+    pending[ch] = on ? 'Turning on…' : 'Turning off…';
+    act(() => call('/api/output', { ch, on }), `Output ${ch} turned ${on ? 'on' : 'off'}.`); };
   b('clear').onclick = () => act(() => call('/api/clear', { ch }), `Output ${ch} trip cleared; it is off.`);
   el.querySelector('[data-ocp]').onchange = e => { e.target.classList.add('dirty'); render(); };
   b('apply').onclick = () => apply(ch, el);
@@ -220,16 +221,18 @@ async function act(fn, done) {
   if (busy) return false;
   busy = true; epoch++; notice = null; render();
   let ok = true;
-  try { await fn(); notice = { text: done }; } catch (e) { ok = false; notice = { bad: true, text: e.message }; }
+  try { const r = await fn(); notice = { text: done }; if (r && r.state) take(r.state, true); }
+  catch (e) { ok = false; notice = { bad: true, text: e.message }; }
   epoch++;
+  pending = {}; busy = false;
   await refresh();
-  busy = false; render();
   return ok;
 }
 $('alloff').onclick = async () => {  // never waits for anything else
   epoch++;
   try {
     const r = await call('/api/alloff', {});
+    if (r.state) take(r.state, true);
     const delays = r.delays_kept ? '' : ' Turn-off delays are now zero.';
     notice = r.off ? { text: 'All outputs are off.' + delays }
       : { bad: true, text: `CHECK OUTPUT ${r.still_live.join(', ')}: still shows voltage.` + delays };
@@ -431,23 +434,34 @@ function render() {
     const live = isLive(c.ch);
     a.textContent = live ? 'Apply live' : 'Apply'; a.classList.toggle('live', live);
     a.disabled = busy || offline || !el.querySelector('[data-set].dirty, [data-ocp].dirty');
-    t.textContent = `Turn ${c.on ? 'off' : 'on'} output ${c.ch}`;
+    t.textContent = pending[c.ch] ?? `Turn ${c.on ? 'off' : 'on'} output ${c.ch}`;
     t.disabled = busy || offline;
     el.querySelector('[data-b=caps]').disabled = busy || offline;
   });
+}
+// Accept a state only if it is newer than the one shown (readings are numbered by the server).
+function take(s, force) {
+  if (last && s.boot !== last.boot) { seenEvent = null; last = null; }  // server restarted
+  if (last && s.seq < last.seq && !force) return false;
+  last = s; offline = false; linkError = '';
+  return true;
 }
 async function refresh() {
   const started = epoch;
   try {
     const s = await call('/api/state');
     if (started !== epoch) return;
-    last = s; offline = false; linkError = '';
+    take(s);
   } catch (e) {
     if (e.status !== 503) { offline = true; linkError = e.message; }
   }
   render();
 }
-(async function loop() { if (!busy) { await refresh(); await charts(); } setTimeout(loop, 1000); })();
+let tick = 0;
+(async function loop() {
+  if (!busy) { await refresh(); if (tick++ % 4 === 0) await charts(); }
+  setTimeout(loop, 250);
+})();
 </script>
 </body>
 </html>

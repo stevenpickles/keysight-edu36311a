@@ -1,4 +1,4 @@
-import json, socketserver, tempfile, threading, time, unittest
+import json, re, socketserver, tempfile, threading, time, unittest
 from pathlib import Path
 from runner import Runner, Sampler, Store, ovp_for, preset_changes, preset_of
 from server import App
@@ -19,6 +19,9 @@ class Fake(socketserver.ThreadingTCPServer):
         self.restore_on_clear = False
         self.panel = "REM"
         self.modes = [None] * 3  # force an ISUM condition value
+        self.ctrip = [0] * 3
+        self.log = []            # every command received, in order
+        self.delay = {}          # command -> seconds to wait before handling it
         self.writes, self.errors = [], []
         self.drop_on = None      # close the connection when this command arrives
         self.gate = None         # hold a matching query until released
@@ -48,13 +51,20 @@ class Fake(socketserver.ThreadingTCPServer):
                  "VOLT:PROT:TRIP? (@1:3)": lambda: ",".join(map(str, self.trip)),
                  "SYST:BEEP:STAT?": lambda: str(self.beep),
                  "SYST:COMM:RLST?": lambda: self.panel,
+                 "CURR:PROT:TRIP? (@1:3)": lambda: ",".join(map(str, self.ctrip)),
                  **{f"STAT:QUES:INST:ISUM{c}:COND?": (lambda c=c: f"+{self.modes[c - 1]}" if self.modes[c - 1] is not None else "+2" if self.on[c - 1] else "+0") for c in (1, 2, 3)},
                  "OUTP:TRAC?": lambda: str(self.track),
                  "SYST:ERR?": lambda: self.errors.pop(0) if self.errors else '+0,"No error"'}
         if cmd in table:
             return table[cmd]()
+        m = re.fullmatch(r"(MEAS:VOLT|MEAS:CURR|VOLT|CURR)\? \(@([0-9,]+)\)", cmd)
+        if m:  # the same queries for a subset of outputs
+            full = table[f"{m[1]}? (@1:3)"]().split(",")
+            return ",".join(full[int(c) - 1] for c in m[2].split(","))
         if "?" in cmd:
-            return "0,0,0"
+            # Like the real supply: an unknown query gets an error and no reply at all.
+            self.errors.append('-113,"Undefined header"')
+            return None
         self.writes.append(cmd)
         head, _, rest = cmd.partition(" ")
         if head == "OUTP:TRAC":
@@ -97,9 +107,17 @@ class FakeHandler(socketserver.StreamRequestHandler):
             if self.server.gate and cmd == self.server.gate[0]:
                 _, entered, release = self.server.gate
                 entered.set(); release.wait(3)
-            out = self.server.reply(cmd)
-            if out is not None:
-                self.wfile.write(out.encode() + b"\n")
+            self.server.log.append(cmd)
+            time.sleep(self.server.delay.get(cmd, 0))
+            outs = []
+            for part in cmd.split(";:"):  # combined queries, as the real supply answers them
+                out = self.server.reply(part)
+                if out is None and "?" in part:
+                    break  # a failed part cuts the reply short
+                if out is not None:
+                    outs.append(out)
+            if outs:
+                self.wfile.write(";".join(outs).encode() + b"\n")
 
 
 class Tests(unittest.TestCase):
@@ -111,6 +129,11 @@ class Tests(unittest.TestCase):
 
     def tearDown(self):
         self.s._close(); self.fake.shutdown(); self.fake.server_close(); self.dir.cleanup()
+
+    def sampler(self):
+        s = Sampler(self.s, Path(self.dir.name) / "logs", period=0, status_every=0)
+        s.ALL_EVERY = 0  # measure every output every cycle
+        return s
 
     def put(self, ch, live=False, **want):
         return self.s.apply({ch: want}, live)
@@ -196,11 +219,12 @@ class Tests(unittest.TestCase):
         self.assertTrue(self.s.all_off()["off"])
 
     def test_queued_write_cannot_follow_all_off(self):
-        self.s.state()
+        s = self.sampler()
+        s.cycle()
         entered, release = threading.Event(), threading.Event()
-        self.fake.gate = ("OUTP? (@1:3)", entered, release)
-        poll = threading.Thread(target=lambda: self.ignore(self.s.state)); poll.start()
-        entered.wait(2)  # the lock is now held by a poll
+        self.fake.gate = ("MEAS:VOLT? (@1:3)", entered, release)
+        poll = threading.Thread(target=lambda: self.ignore(s.cycle)); poll.start()
+        entered.wait(2)  # the sampler is now inside a measurement
         res = []
         def turn_on():
             try: res.append(self.s.set_output(1, True))
@@ -211,10 +235,21 @@ class Tests(unittest.TestCase):
         for t in (poll, on, off): t.join(5)
         self.assertEqual(self.fake.on, [0, 0, 0])
         self.assertIn("Cancelled", str(res[0]))
+        log = self.fake.log
+        first_off = log.index("OUTP:DEL:FALL? (@1:3)")  # all-off's first command
+        self.assertEqual(log[first_off - 1], "MEAS:VOLT? (@1:3)")  # straight after the held measurement
 
     def ignore(self, fn):
         try: fn()
         except Exception: pass
+
+    def test_measures_only_live_outputs(self):
+        s = Sampler(self.s, Path(self.dir.name) / "logs", period=0, status_every=0)
+        s.cycle(); self.fake.log.clear(); s.cycle()
+        self.assertFalse([c for c in self.fake.log if c.startswith("MEAS")])  # all off: nothing to measure
+        self.fake.on[2] = 1; s.cycle()
+        self.assertIn("MEAS:VOLT? (@3)", self.fake.log)
+        self.assertAlmostEqual(s.view()["channels"][2]["meas_v"], 24.0)
 
     def test_limits_persist(self):
         self.lim.set(1, 4.0, 1.5)
@@ -311,12 +346,14 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.fake.v, [5.05, 24.0, 24.0])
 
     def test_sampler_and_log(self):
-        s = Sampler(self.s, Path(self.dir.name) / "logs")
-        s.start_log(); name = s.log_path; s.sample(); s.sample(); s.stop_log()
+        s = self.sampler()
+        s.start_log(); name = s.log_path; s.cycle(); s.cycle(); s.stop_log()
         self.assertEqual(len(name.read_text().splitlines()), 3)
         self.assertEqual(len(s.since(0)), 2)
         self.assertEqual(s.view()["channels"][1]["set_v"], 24.0)
-        self.s.addr = ("127.0.0.1", 1); self.s._close(); s.sample()
+        self.s.addr = ("127.0.0.1", 1); self.s._close()
+        with self.assertRaises(OSError):
+            s.cycle()
         with self.assertRaises(OSError):
             s.view()
 
@@ -328,18 +365,18 @@ class Tests(unittest.TestCase):
             self.s.set_panel("XYZ")
 
     def test_stats_and_events(self):
-        s = Sampler(self.s, Path(self.dir.name) / "logs")
-        s.sample()
+        s = self.sampler()
+        s.cycle()
         self.fake.on[0] = 1
         orig = self.fake.reply
-        self.fake.reply = lambda c: "1.0,0,0" if c == "MEAS:CURR? (@1:3)" else orig(c)
-        s.sample(); time.sleep(.5); s.sample()
+        self.fake.reply = lambda c: "1.0,0,0" if c == "MEAS:CURR? (@1:3)" else "1.0" if c == "MEAS:CURR? (@1)" else orig(c)
+        s.cycle(); time.sleep(.5); s.cycle()
         st = s.view()["stats"][0]
         self.assertAlmostEqual(st["ah"], 1.0 * .5 / 3600, delta=2e-5)
         self.assertAlmostEqual(st["wh"], 5.05 * .5 / 3600, delta=1e-4)
         self.assertEqual(st["i"], [1.0, 1.0])
         self.assertIsNone(s.view()["stats"][1]["v"])
-        self.fake.trip[1] = 1; s.sample()
+        self.fake.trip[1] = 1; s.cycle()
         self.assertEqual([e["kind"] for e in s.view()["events"]], ["trip"])
         s.reset_stats()
         self.assertEqual(s.view()["stats"][0]["ah"], 0)
@@ -365,6 +402,72 @@ class Tests(unittest.TestCase):
                     {"name": "y", "end": "later", "steps": [{"ch": 1}]}):
             with self.assertRaises(Refused):
                 app.save_sequence(bad)
+
+
+    def test_short_combined_reply_reconnects(self):
+        s = self.sampler(); s.cycle()
+        orig = self.fake.reply
+        self.fake.reply = lambda c: None if c == "OUTP:TRAC?" else orig(c)  # truncates the status reply
+        with self.assertRaises(ValueError):
+            self.s.read("status")
+        self.assertIsNone(self.s.sock)  # closed, not trusted
+        self.fake.reply = orig
+        self.assertEqual(self.s.read("status")["track"], False)
+
+    def test_write_reply_carries_newer_state(self):
+        s = self.sampler(); s.cycle()
+        old = self.s.read("status")  # taken before the write, published after it
+        self.s.set_output(1, True)
+        self.assertTrue(s.latest["status"]["channels"][0]["on"])
+        s.publish("status", old)
+        self.assertTrue(s.latest["status"]["channels"][0]["on"])  # the older reading was ignored
+        self.s.all_off()
+        self.assertFalse(s.view()["channels"][0]["on"])
+
+    def test_preset_after_ovp_change_stores_new_ovp(self):
+        app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name))
+        app.sampler.cycle()
+        app.post("/api/set", {"ch": 1, "values": {"ovp": 6.0}})
+        app.post("/api/preset/save", {"name": "p"})
+        self.assertEqual(app.presets.get("p")["1"]["ovp"], 6.0)
+
+    def test_switch_mid_pair_is_not_counted(self):
+        s = self.sampler(); s.cycle()
+        entered, release = threading.Event(), threading.Event()
+        self.fake.gate = ("MEAS:CURR? (@1:3)", entered, release)
+        poll = threading.Thread(target=s.cycle); poll.start(); entered.wait(2)
+        on = threading.Thread(target=lambda: self.s.set_output(1, True)); on.start(); time.sleep(.1)
+        self.fake.gate = None; release.set(); poll.join(5); on.join(5)
+        self.assertIsNone(s.view()["stats"][0]["v"])  # the pair straddled the switch
+        rows = len(s.since(0)); s.cycle()
+        self.assertEqual(len(s.since(0)), rows + 1)
+        self.assertEqual(s.view()["stats"][0]["v"], [5.05, 5.05])
+
+    def test_stale_measurements_show_not_responding(self):
+        s = self.sampler(); s.cycle(); s.view()
+        s.latest["v"] = {**s.latest["v"], "t": time.time() - 10}
+        with self.assertRaisesRegex(OSError, "measurement"):
+            s.view()
+
+    def test_events_rate_limited(self):
+        s = self.sampler(); s.cycle()
+        self.fake.on[0] = 1
+        for m in (1, 2, 1, 2, 1):
+            self.fake.modes[0] = m; s.step("status")
+        self.assertEqual([e["kind"] for e in s.view()["events"]], ["cc", "info"])
+
+    def test_writes_keep_working_with_sampler_running(self):
+        s = self.sampler(); stop = threading.Event()
+        def loop():
+            while not stop.is_set():
+                self.ignore(s.cycle)
+        t = threading.Thread(target=loop); t.start()
+        try:
+            for n in range(15):
+                self.put(1, v=1 + n / 10)
+        finally:
+            stop.set(); t.join(5)
+        self.assertAlmostEqual(self.fake.v[0], 2.4)
 
 
 if __name__ == "__main__":

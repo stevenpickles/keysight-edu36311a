@@ -61,7 +61,7 @@ try {
   await fake({ modes: [1, null, null] });
   check('CC alert banner', /current limit/.test(await until(async () => !(await ev('document.getElementById("alert").hidden')) && text('#alerttext'))));
   check('CC badge', (await text(`${card(1)} .mode`)) === 'CC');
-  check('range shown while on', /to/.test(await text(`${card(1)} [data-f=vr]`)));
+  check('range shown while on', await until(async () => /to/.test(await text(`${card(1)} [data-f=vr]`))));
   await fake({ modes: [null, null, null] }); await click('#alertok');
 
   // Trip: label, alert, clear.
@@ -98,6 +98,26 @@ try {
   await click('#ploc'); check('front panel local', await until(async () => /Local/.test(await text('#paneltext'))));
   await click('#prwl'); check('front panel lock asks first', await until(async () => /Locked/.test(await text('#paneltext'))) && dialogs.some(d => /Lock every/.test(d)));
   await click('#prem'); check('front panel remote', await until(async () => /Remote/.test(await text('#paneltext'))));
+
+  // Pending label: shown at once, then replaced by the confirmed state; cleared on refusal.
+  await fake({ delay: { 'OUTP ON,(@1)': 1.5 } });
+  await click(`${card(1)} [data-b=toggle]`); await sleep(300);
+  check('pending label while switching', (await text(`${card(1)} [data-b=toggle]`)) === 'Turning on…', await text(`${card(1)} [data-b=toggle]`));
+  check('confirmed after', await until(async () => (await text(`${card(1)} [data-b=toggle]`)) === 'Turn off output 1'));
+  await fake({ delay: {} });
+  await ev(`document.querySelector('${card(2)} details:last-of-type').open = true`);
+  await type('#capv2', '1'); await click('#covp2'); await click(`${card(2)} [data-b=caps]`);
+  await until(async () => /Limits for output 2/.test(await msg()));
+  await click(`${card(2)} [data-b=toggle]`);
+  check('refused switch explains', /above your 1 V limit/.test(await until(async () => /limit/.test(await msg()) && msg())), await msg());
+  check('label restored after refusal', (await text(`${card(2)} [data-b=toggle]`)) === 'Turn on output 2', await text(`${card(2)} [data-b=toggle]`));
+  await type('#capv2', ''); await click(`${card(2)} [data-b=caps]`); await until(async () => /Limits for output 2/.test(await msg()));
+
+  // Response time: click to confirmed state on the page.
+  const t0 = Date.now(); await click(`${card(3)} [data-b=toggle]`);
+  await until(async () => (await text(`${card(3)} .status`)).includes('On'), 3000);
+  const ms = Date.now() - t0; check(`switch shows on the page in ${ms} ms`, ms < 1500, ms);
+  await click(`${card(3)} [data-b=toggle]`); await until(async () => (await text(`${card(3)} .status`)).includes('Off'));
 
   // All off.
   await click(`${card(3)} [data-b=toggle]`); await until(async () => (await text(`${card(3)} .status`)).includes('On'));
