@@ -1,0 +1,105 @@
+# EDU36311A web UI
+
+A web page for the **Keysight EDU36311A** triple-output bench power supply, run from your own PC.
+It shows what the supply is doing as it happens and lets you set values and switch outputs, with
+safety checks on every change.
+
+![The page with outputs 1 and 2 on](docs/screenshot.png)
+
+It talks to the supply over your network (SCPI on port 5025) and uses only Python's standard
+library: nothing to install besides Python.
+
+> Not made by, endorsed by or affiliated with Keysight Technologies. "Keysight" and "EDU36311A" are
+> Keysight's names for their products. This software controls a power source: read
+> [Safety](#safety) before connecting anything you care about.
+
+## What it does
+
+- **Outputs:** voltage, current limit, over-voltage limit, over-current protection and its delay,
+  turn-on and turn-off delays. Type `3.3`, `3.3V` or `500mA`; every value is read back from the supply.
+- **On/off, ALL OFF:** status follows the supply within about 0.2 s, including changes made at the
+  front panel: on, off, CV/CC, "turning off" (during a turn-off delay) and tripped.
+- **Protection:** clear a trip (the output stays off), optional per-output voltage and current limits
+  that this page enforces, and a button to set the supply's own over-voltage limit just above yours.
+- **Measurements:** volts, amps and watts; charge and energy; voltage and current ranges while on;
+  charts of the last 30 minutes with a table view; CSV logging.
+- **Alerts:** banner, sound and optional desktop notification for a protection trip, a hardware
+  fault, or an output that stays at its current limit for a second. Errors in the supply's own error
+  queue are listed too.
+- **Automation:** presets, ramps (voltage or current over time) and timed sequences, saved by name.
+- **Supply settings:** tracking (outputs 2 and 3 follow each other), beeper, front panel mode (local,
+  remote, or every key locked), and a warning if the supply is set to power up in a saved state, which
+  can switch outputs on by itself.
+
+## Requirements
+
+- Python 3.12 or later. Tested on 3.12, 3.13, 3.14 and 3.15 on Windows 11.
+- A recent Edge or Chrome. Firefox has not been tested.
+- The supply on your network. Tested with firmware K-01.03.03-01.00-01.03-01.01.
+
+## Start
+
+1. Find the supply's IP address on its front panel: **Utilities > I/O Configuration > LAN Settings**.
+2. Run:
+
+   ```
+   python server.py --ip 192.168.1.50
+   ```
+
+   (or set the `EDU36311A_IP` environment variable and run `python server.py`).
+3. Open **http://127.0.0.1:8311/** (use `--port` to change the port).
+
+Stop it with Ctrl+C. If a ramp or sequence was set to end with all outputs off, that happens before
+the server exits.
+
+Your limits, presets and sequences are saved next to `server.py` in `limits.json`, `presets.json`
+and `sequences.json`, and CSV logs in `logs/`.
+
+## Safety
+
+The page checks every change before sending it, then reads it back:
+
+- Values must be in the supply's own range, under your limits, and a voltage can't be set above the
+  over-voltage limit.
+- Changing an output that is on asks first, and says what will change.
+- **ALL OFF** goes ahead of everything else. It sends OFF before anything else, even on a fresh
+  connection, then checks the outputs really dropped. Anything sent before ALL OFF, by you or a
+  running ramp or sequence, can no longer take effect after it.
+- If the supply stops answering, the page says so, dims its readings and disables its buttons.
+- Only this PC can open the page, and other websites can't control it or embed it.
+
+Know these limits:
+
+- **Your limits are enforced only by this page.** The front panel and other programs ignore them.
+  The supply's over-voltage limit is the one protection it enforces itself.
+- **If this PC or the server stops during a ramp or sequence, outputs stay at their last values.**
+  The supply has no watchdog this software can use.
+- **Alerts appear only while the page is open** in a browser tab.
+- **Turn-off delays:** with one set, the supply reports an output as off at once but keeps it powered
+  until the delay ends. The page shows "Turning off" until then. ALL OFF holds such an output at
+  0 V and restores its voltage setting afterwards.
+- **Power-up state:** if the supply is set to restore a saved state at power-up, outputs can come on
+  when it is switched on, with or without this page. The page warns about this and can set it back
+  to the default (all outputs off).
+- Other programs using the supply at the same time can interrupt its replies; the page then shows
+  "not responding" for a moment and reconnects.
+
+## How it works
+
+`server.py` serves the page on 127.0.0.1 and talks to the supply. `supply.py` holds the connection
+and every safety check, `runner.py` reads the supply continuously and runs ramps and sequences, and
+`index.html` is the page. `PLAN.md` is the design log, including the supply's quirks found by
+testing.
+
+## Development
+
+```
+python -m unittest            # 52 tests against a simulated supply
+node tests/ui_test.mjs        # browser test; finds Edge or Chrome, or set BROWSER
+python tests/fake_app.py      # the page against the simulated supply, on http://127.0.0.1:8399/
+```
+
+## License
+
+MIT, see [LICENSE](LICENSE). The bundled Ioskeley Mono font is under the SIL Open Font License 1.1,
+see [fonts/LICENSE.txt](fonts/LICENSE.txt).

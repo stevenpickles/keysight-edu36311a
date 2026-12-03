@@ -87,6 +87,9 @@ class Sampler(threading.Thread):
             start = time.monotonic()
             if self.latest["slow"] is None or time.time() - self.latest["slow"]["t"] > 1:
                 self.step("slow")
+                self.supply.read("errors")
+            for e in self.supply.take_foreign():
+                self._event(time.time(), 0, "supply", f"The supply reported an error: {e}")
             before = self.step("status")
             # Measuring loads the supply, so measure only outputs that are on, and all of them now and then.
             now = time.monotonic()
@@ -127,8 +130,8 @@ class Sampler(threading.Thread):
             self.publish("v", volts)
 
     def _event(self, t, ch, kind, text):
-        # CC/CV can flap; one event per output and kind every 5 s. Trips always count.
-        if kind != "trip" and t - self.event_last.get((ch, kind), 0) < 5:
+        # CC/CV can flap; one event per output and kind every 5 s. Trips and supply errors always count.
+        if kind not in ("trip", "supply") and t - self.event_last.get((ch, kind), 0) < 5:
             return
         self.event_last[(ch, kind)] = t
         self.event_id += 1
@@ -374,7 +377,7 @@ class Runner:
         if end not in ("hold", "off"):
             raise Refused("end must be hold or off")
         live = spec.get("live") is True
-        gen = self.supply.gen
+        gen = self.supply.current_gen()
         job = {"stop": threading.Event(), "end": end}
         check = self._check(job, gen)
         if spec.get("kind") == "ramp":

@@ -18,6 +18,7 @@ class Fake(socketserver.ThreadingTCPServer):
         self.ocp, self.ocpd, self.rise, self.trip, self.beep = [0]*3, [.05]*3, [0.0]*3, [0]*3, 1
         self.restore_on_clear = False
         self.panel = "REM"
+        self.pon = "RST"
         self.modes = [None] * 3  # force an ISUM condition value
         self.ctrip = [0] * 3
         self.pending = [0.0] * 3  # time a delayed turn-off ends (output reads off but still regulates)
@@ -32,6 +33,7 @@ class Fake(socketserver.ThreadingTCPServer):
     def reply(self, cmd):
         fmt = lambda xs: ",".join(f"{x:+.8E}" for x in xs)
         table = {"*IDN?": lambda: "Keysight Technologies,EDU36311A,FAKE,1",
+                 "OUTP:PON:STAT?": lambda: self.pon,
                  "OUTP? (@1:3)": lambda: ",".join(map(str, self.on)),
                  "VOLT? (@1:3)": lambda: fmt(self.v), "CURR? (@1:3)": lambda: fmt(self.i),
                  "VOLT? MIN,(@1:3)": lambda: fmt([0, 0, 0]),
@@ -75,6 +77,8 @@ class Fake(socketserver.ThreadingTCPServer):
             self.track = int(rest)
             if self.track: self.v[2] = self.v[1]
             return None
+        if head == "OUTP:PON:STAT":
+            self.pon = rest; return None
         if head == "SYST:COMM:RLST":
             self.panel = rest; return None
         if head == "SYST:BEEP:STAT":
@@ -139,7 +143,7 @@ class Tests(unittest.TestCase):
 
     def sampler(self):
         s = Sampler(self.s, Path(self.dir.name) / "logs", period=0, status_every=0)
-        s.ALL_EVERY = 0  # measure every output every cycle
+        s.ALL_EVERY = -1  # measure every output every cycle (not 0: clocks can tick coarsely)
         return s
 
     def put(self, ch, live=False, **want):
@@ -454,7 +458,7 @@ class Tests(unittest.TestCase):
 
     def test_stale_measurements_show_not_responding(self):
         s = self.sampler(); s.cycle(); s.view()
-        s.latest["v"] = {**s.latest["v"], "t": time.time() - 10}
+        s.latest["v"] = {**s.latest["v"], "t": time.time() - 30}
         with self.assertRaisesRegex(OSError, "measurement"):
             s.view()
 
@@ -662,6 +666,46 @@ class Tests(unittest.TestCase):
         self.put(1, v=2.0)  # the user sets a new value meanwhile
         time.sleep(2.5)
         self.assertEqual(self.fake.v[0], 2.0)
+
+    # -- release gaps ------------------------------------------------------------------------
+    def test_foreign_errors_are_shown_not_discarded(self):
+        s = self.sampler(); s.cycle()
+        self.fake.errors.append('-113,"Undefined header"')  # e.g. from the front panel or another program
+        self.put(1, v=2.0)  # our write drains the queue first
+        s.cycle()
+        texts = [e["text"] for e in s.view()["events"] if e["kind"] == "supply"]
+        self.assertEqual(texts, ['The supply reported an error: -113,"Undefined header"'])
+        self.fake.errors.append('-222,"Data out of range"')
+        s.latest["slow"] = {**s.latest["slow"], "t": time.time() - 5}  # due for its once-a-second check
+        s.cycle()  # found by the sampler too
+        self.assertEqual(len([e for e in s.view()["events"] if e["kind"] == "supply"]), 2)
+
+    def test_power_on_state_read_and_reset(self):
+        self.fake.pon = "RCL3"
+        self.assertEqual(self.s.state()["pon"], "RCL3")
+        self.s.set_power_on_reset()
+        self.assertEqual((self.fake.pon, self.s.state()["pon"]), ("RST", "RST"))
+
+    def test_request_made_before_all_off_is_refused(self):
+        app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name)); app.sampler.cycle()
+        seen = app.state()["gen"]
+        app.post("/api/alloff", {})
+        with self.assertRaisesRegex(Refused, "ALL OFF was pressed"):
+            app.post("/api/output", {"ch": 1, "on": True, "gen": seen})
+        self.assertEqual(self.fake.on, [0, 0, 0])
+        app.post("/api/output", {"ch": 1, "on": True, "gen": app.state()["gen"]})
+        self.assertEqual(self.fake.on, [1, 0, 0])
+
+    def test_all_off_between_gen_check_and_write_still_wins(self):
+        app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name)); app.sampler.cycle()
+        seen = app.state()["gen"]
+        orig = app._post
+        def slow_post(s, p, r):  # an all-off lands right after the generation check
+            app.supply.all_off(); return orig(s, p, r)
+        app._post = slow_post
+        with self.assertRaisesRegex(Refused, "Cancelled by all-off"):
+            app.post("/api/output", {"ch": 1, "on": True, "gen": seen})
+        self.assertEqual(self.fake.on, [0, 0, 0])
 
 
 if __name__ == "__main__":

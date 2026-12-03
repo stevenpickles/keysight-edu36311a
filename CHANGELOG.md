@@ -1,0 +1,20 @@
+# Changelog
+
+## 0.1.0 (unreleased)
+
+First release.
+
+- Read and set voltage, current limit, over-voltage limit, over-current protection and its delay, and
+  turn-on/turn-off delays for all three outputs. Every value is read back from the supply.
+- Turn outputs on and off; ALL OFF, which goes ahead of everything else, also works on a fresh
+  connection, and holds at 0 V any output that is counting down its own turn-off delay.
+- Status that follows the supply within about 0.2 s: on/off, CV/CC, "turning off", trips.
+- Clear protection trips (the output stays off).
+- Watts, charge, energy and voltage/current ranges while on; charts of the last 30 minutes; CSV logging.
+- Alerts for trips, hardware faults and sustained current limiting (banner, sound, desktop
+  notification); errors from the supply's own error queue listed.
+- Presets, ramps and timed sequences (saved by name).
+- Tracking, beeper, front panel mode (local, remote, fully locked).
+- Per-output voltage and current limits, optionally backed by the supply's over-voltage limit.
+- Warning when the supply is set to power up in a saved state, with a one-click fix.
+- Colours taken from the supply's own screen; Ioskeley Mono type.

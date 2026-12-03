@@ -3,7 +3,7 @@
 Local web page for a Keysight EDU36311A triple-output supply, over SCPI on port 5025.
 Python standard library only; served on 127.0.0.1 so only this PC can use it.
 
-Run: `python server.py [--ip 192.168.1.158] [--port 8311]`, then open http://127.0.0.1:8311/
+Run: `python server.py --ip <supply address> [--port 8311]`, then open http://127.0.0.1:8311/. See README.md.
 Tests: `python -m unittest` (simulated supply) and `node tests/ui_test.mjs` (browser, needs Edge).
 
 ## Files
@@ -111,3 +111,17 @@ Found on the supply while fixing (firmware K-01.03.03):
   voltage setting once they report off, unless the setting was changed meanwhile.
 Not changed: a request sent just before ALL OFF but handled just after it can still run (ms window);
 alerts lag in background tabs (browser timer throttling).
+
+## Release gaps closed for 0.1.0 (2026-12-02)
+- Errors already in the supply's queue (front panel, other programs) are listed as "supply" events
+  instead of being discarded by the drain before each write; the sampler also checks the queue ~1/s.
+- Power-on state (OUTP:PON:STAT?) is read at connect; anything but RST shows a warning with a fix
+  (OUTP:PON:STAT RST, non-volatile). This unit was found set to RCL0; left unchanged for the owner.
+- Each page request carries the all-off generation it last saw; the server refuses it if an ALL OFF
+  came since, and uses that generation for the write's own cancellation check (closes the ms window).
+  Found by its test: generation 0 was treated as "not given" (`or`), now an explicit None check.
+- The page's poll timer runs in a Web Worker, which browsers do not slow in background tabs.
+- No default supply address (--ip or EDU36311A_IP). Version 0.1.0 shown in the page and --version.
+- Tested: Python 3.12-3.15 (tests made independent of Windows' coarse 3.12 clock); Edge and Chrome
+  (browser test finds either, or BROWSER). Firefox: headless screenshots fail on this machine; untested.
+Before tagging v0.1.0: test with a real load (current measurement, CC alert, OCP trip, energy).

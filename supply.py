@@ -154,6 +154,9 @@ class Supply:
         self.identified = False  # *IDN? and ranges read on this connection
         self.urgent_n = 0      # all-offs in progress
         self.last_slow = None  # newest settings reading (all-off restores turn-off delays from it)
+        self.pon = None        # power-on state: RST (outputs off) or RCL0-9 (a saved state)
+        self.foreign = []      # errors in the supply's queue that our own commands did not cause
+        self.expected = threading.local()  # the all-off generation a request was made under
         self.on_snapshot = lambda status, slow, volts=None: None  # set by the sampler
 
     # -- link ---------------------------------------------------------------
@@ -192,6 +195,10 @@ class Supply:
                 for k, cmd in RANGED.items()
             }
             self.ranges["rise"] = self.ranges["fall"] = [[0.0] * 3, [MAX_DELAY] * 3]
+            pon = self._query("OUTP:PON:STAT?")
+            if not re.fullmatch(r"RST|RCL[0-9]", pon):
+                raise ValueError(f"unexpected power-on state {pon!r}")
+            self.pon = pon
             self.identified = True
 
     def _write(self, cmd):
@@ -285,8 +292,7 @@ class Supply:
 
         `extra` is a further check (a job's own stop flag).
         """
-        with self.gen_lock:
-            gen = self.gen
+        gen = self.current_gen()
 
         def guarded():
             def check():
@@ -295,7 +301,12 @@ class Supply:
                 if gen != self.gen:
                     raise Refused("Cancelled by all-off")
             check()
-            self._errors()  # start from an empty queue so errors are ours
+            # Start from an empty queue so errors are ours; what was there already (from the front
+            # panel or another program) is kept to show on the page, not thrown away.
+            found = self._errors()
+            if found:
+                with self.gen_lock:
+                    self.foreign += found
             check()
             self.writes += 1
             self.seq += 1
@@ -310,6 +321,17 @@ class Supply:
                 self._snapshot(slow)
             return result
         return self._locked(guarded, writer=True)
+
+    def current_gen(self):
+        """The all-off generation this request belongs to: the one the page last saw, if it said."""
+        with self.gen_lock:
+            gen = getattr(self.expected, "gen", None)
+            return self.gen if gen is None else gen  # not "or": generation 0 is a real value
+
+    def take_foreign(self):
+        with self.gen_lock:
+            out, self.foreign = self.foreign, []
+        return out
 
     def _snapshot(self, slow=True):
         """Read status (and settings) inside the write's own lock hold, so the page sees the result."""
@@ -358,9 +380,16 @@ class Supply:
             raise ValueError(f"expected {len(chans)} measurements, got {reply!r}")
         return self._stamp({"chans": chans, "values": values})
 
+    def _read_errors(self):
+        found = self._errors()
+        if found:
+            with self.gen_lock:
+                self.foreign += found
+        return self._stamp({"errors": found})
+
     def read(self, which, chans=CHS):
-        """One reading: "status", "slow", "v" or "i". Gives way to writers first."""
-        fn = {"status": self._read_status, "slow": self._read_slow,
+        """One reading: "status", "slow", "v", "i" or "errors". Gives way to writers first."""
+        fn = {"status": self._read_status, "slow": self._read_slow, "errors": self._read_errors,
               "v": lambda: self._read_meas("v", chans), "i": lambda: self._read_meas("i", chans)}[which]
         return self._locked(fn)
 
@@ -371,7 +400,8 @@ class Supply:
         """The page's view of the supply from separate readings."""
         channels = [{**sc, **slow["channels"][n], "meas_v": v[n], "meas_i": i[n]}
                     for n, sc in enumerate(status["channels"])]
-        return {"idn": status["idn"], "seq": status["seq"], "track": status["track"], "beep": slow["beep"],
+        return {"idn": status["idn"], "seq": status["seq"], "gen": self.gen, "pon": self.pon,
+                "track": status["track"], "beep": slow["beep"],
                 "panel": slow["panel"], "channels": channels, "ranges": self.ranges, "limits": self.limits.data}
 
     def state(self):
@@ -525,6 +555,18 @@ class Supply:
                 raise Refused(f"Output {ch} is still tripped; fix the cause first")
             time.sleep(0.5)
         return {"ch": ch, "cleared": True}
+
+    def set_power_on_reset(self):
+        """Make the supply power up in its reset state (all outputs off). A non-volatile setting."""
+        def run(check):
+            check()
+            self._command("OUTP:PON:STAT RST")
+            got = self._query("OUTP:PON:STAT?")
+            if got != "RST":
+                raise Refused(f"Power-on state is {got}, not RST")
+            self.pon = got
+            return {"pon": got}
+        return self._write_op(run)
 
     def set_beep(self, on):
         if type(on) is not bool:

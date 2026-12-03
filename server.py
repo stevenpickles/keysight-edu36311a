@@ -1,10 +1,11 @@
 """Local web UI for a Keysight EDU36311A. Standard library only.
 
-Usage: python server.py [--ip 192.168.1.158] [--port 8311]
+Usage: python server.py --ip <supply address> [--port 8311]
 """
 import argparse
 import json
 import math
+import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -12,6 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 from runner import Runner, Sampler, Store, ovp_for, parse_steps, preset_changes, preset_of
 from supply import Busy, Limits, Refused, Supply, channel
 
+VERSION = "0.1.0"
 HERE = Path(__file__).parent
 FONTS = {f"/fonts/IoskeleyMono-{w}.woff2" for w in ("Regular", "Medium", "SemiBold", "Bold")}
 
@@ -37,8 +39,8 @@ class App:
         self.runner = Runner(self.supply)
 
     def state(self):
-        return {**self.sampler.view(), "presets": self.presets.data, "sequences": self.sequences.data,
-                "job": self.runner.info}
+        return {**self.sampler.view(), "version": VERSION, "presets": self.presets.data,
+                "sequences": self.sequences.data, "job": self.runner.info}
 
     def fresh(self, result):
         """Attach the newest state: the write already published a reading taken inside its own lock hold."""
@@ -75,6 +77,19 @@ class App:
         s, p = self.supply, path.removeprefix("/api/")
         if p == "alloff":
             return self.fresh(s.all_off())
+        # The page sends the all-off generation it last saw. A request it made before an ALL OFF
+        # (even by milliseconds) must not run after it.
+        gen = r.get("gen")
+        if gen is not None:
+            if type(gen) is not int or gen != s.gen:
+                raise Refused("ALL OFF was pressed after this was sent, so it was not carried out")
+            s.expected.gen = gen
+        try:
+            return self._post(s, p, r)
+        finally:
+            s.expected.gen = None
+
+    def _post(self, s, p, r):
         if p == "job/start":
             return self.runner.start(r)
         if p == "job/stop":
@@ -87,6 +102,7 @@ class App:
             "beep": lambda: s.set_beep(r.get("on")),
             "limits": lambda: self.set_limits(r),
             "panel": lambda: s.set_panel(r.get("mode")),
+            "pon": s.set_power_on_reset,
             "stats/reset": self.sampler.reset_stats,
             "preset/save": lambda: self.presets.save(r.get("name"), preset_of(self.sampler.view()), r.get("overwrite")),
             "sequence/save": lambda: self.save_sequence(r),
@@ -180,14 +196,19 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--ip", default="192.168.1.158")
-    ap.add_argument("--port", type=int, default=8311)
+    ap = argparse.ArgumentParser(description=f"Local web UI for a Keysight EDU36311A (v{VERSION})")
+    ap.add_argument("--ip", default=os.environ.get("EDU36311A_IP"),
+                    help="the supply's IP address (or set EDU36311A_IP)")
+    ap.add_argument("--port", type=int, default=8311, help="local port for the page (default 8311)")
+    ap.add_argument("--version", action="version", version=VERSION)
     args = ap.parse_args()
+    if not args.ip:
+        ap.error("give the supply's address: --ip 192.168.x.y (on the supply: Utilities > I/O Configuration > LAN Settings)")
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     server.app = App(args.ip)
     server.app.sampler.start()
-    print(f"EDU36311A UI: http://127.0.0.1:{args.port}/  (Ctrl+C to stop)", flush=True)
+    print(f"EDU36311A UI v{VERSION}: http://127.0.0.1:{args.port}/ for the supply at {args.ip}  (Ctrl+C to stop)",
+          flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

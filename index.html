@@ -71,10 +71,16 @@
   #events { list-style: none; padding: 0; margin: 8px 0 0; font-size: 13px; } #events li { padding: 2px 0; }
   #events .trip { color: var(--bad); } #events .cc { color: #ffd500; } #events time { color: var(--dim); margin-right: 10px; }
   .panel p { color: var(--dim); font-size: 13px; } .panel .note { margin: 6px 0 0; }
+  h1 small { font-size: 12px; color: var(--dim); font-weight: 400; }
+  .warn { display: flex; gap: 12px; align-items: center; justify-content: space-between; border: 2px solid #ffd500;
+    color: #ffd500; padding: 6px 12px; border-radius: 8px; margin: 8px 0; } .warn button { width: auto; margin: 0; }
+  #events .supply { color: var(--dim); }
 </style>
 </head>
 <body>
-<header><div><h1>EDU36311A power supply</h1><div id="idn">Connecting…</div></div><button id="alloff">ALL OFF</button></header>
+<header><div><h1>EDU36311A power supply <small id="version"></small></h1><div id="idn">Connecting…</div></div><button id="alloff">ALL OFF</button></header>
+<div id="ponwarn" class="warn" hidden><span>At power-up this supply restores saved state <b id="pon"></b>, which can switch outputs on by itself.</span>
+  <button id="ponfix">Power up with all outputs off</button></div>
 <div id="alert" role="alert" hidden><span id="alerttext"></span><button id="alertok">Dismiss</button></div>
 <p id="msg" role="status"></p>
 <div id="job" hidden><span id="jobtext"></span> <button id="jobstop" style="width:auto">Stop</button>
@@ -126,6 +132,7 @@ function parseValue(text, unit) {
 }
 async function call(path, body, ms = body === undefined ? 4000 : 30000) {
   let r;
+  if (body !== undefined && path !== '/api/alloff' && last) body = { ...body, gen: last.gen };
   try {
     r = await fetch(path, { signal: AbortSignal.timeout(ms), ...(body === undefined ? {}
       : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
@@ -321,6 +328,8 @@ $('sound').onchange = () => localStorage.setItem('sound', $('sound').checked ? '
 $('notify').onclick = async () => { $('notify').textContent = await Notification.requestPermission() === 'granted'
   ? 'Desktop notifications on' : 'Notifications blocked by the browser'; };
 $('alertok').onclick = () => { $('alert').hidden = true; };
+$('ponfix').onclick = () => ask(true, 'Change the supply so it always powers up with every output off? This is stored in the supply.',
+  () => call('/api/pon', {}), 'The supply now powers up with all outputs off.');
 function beep() {
   try { audio ??= new AudioContext(); const o = audio.createOscillator(), g = audio.createGain();
     o.frequency.value = 880; g.gain.value = 0.15; o.connect(g).connect(audio.destination); o.start(); o.stop(audio.currentTime + 0.25); } catch {}
@@ -328,7 +337,7 @@ function beep() {
 function alerts(events) {
   const list = $('events'), newest = events.length ? events.at(-1).id : 0;
   if (seenEvent === null) seenEvent = newest;  // don't replay alerts from before this page opened
-  const fresh = events.filter(e => e.id > seenEvent && e.kind !== 'info');
+  const fresh = events.filter(e => e.id > seenEvent && e.kind !== 'info' && e.kind !== 'supply');
   seenEvent = Math.max(seenEvent, newest);
   if (fresh.length) {
     const text = fresh.map(e => e.text).join(' · ');
@@ -410,6 +419,10 @@ function renderTools() {
   $('paneltext').textContent = PANEL[last.panel] ?? `Front panel mode: ${last.panel}`;
   for (const [id, mode] of [['ploc', 'LOC'], ['prem', 'REM'], ['prwl', 'RWL']]) if (last.panel === mode) $(id).disabled = true;
   $('since').textContent = 'since ' + new Date(last.stats_since * 1000).toLocaleTimeString();
+  $('version').textContent = 'v' + last.version;
+  $('ponwarn').hidden = !last.pon || last.pon === 'RST';
+  $('pon').textContent = (last.pon ?? '').replace('RCL', '');
+  $('ponfix').disabled = busy || offline;
   alerts(last.events);
   $('job').hidden = !last.job.running && !last.job.text;
   $('jobtext').textContent = (last.job.running ? 'Running: ' : 'Last run: ') + last.job.text;
@@ -479,16 +492,24 @@ async function refresh() {
   }
   render();
 }
-let tick = 0;
-(async function loop() {  // runs during actions too, so the page never shows frozen state as current
-  await refresh();
-  if (lastOk && Date.now() - lastOk > 2500) {
-    offline = true; linkError = `No update from the server for ${Math.round((Date.now() - lastOk) / 1000)} s; what you see may be out of date.`;
-    render();
-  }
-  if (tick++ % 4 === 0) await charts();
-  setTimeout(loop, 250);
-})();
+let tick = 0, running = false;
+async function loop() {  // runs during actions too, so the page never shows frozen state as current
+  if (running) return;
+  running = true;
+  try {
+    await refresh();
+    if (lastOk && Date.now() - lastOk > 2500) {
+      offline = true; linkError = `No update from the server for ${Math.round((Date.now() - lastOk) / 1000)} s; what you see may be out of date.`;
+      render();
+    }
+    if (tick++ % 4 === 0) await charts();
+  } finally { running = false; }
+}
+try {
+  const ticker = new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 250)'], { type: 'text/javascript' })));
+  ticker.onmessage = loop;
+} catch { setInterval(loop, 250); }  // no workers: plain timer
+loop();
 </script>
 </body>
 </html>

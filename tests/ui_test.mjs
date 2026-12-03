@@ -1,7 +1,7 @@
-// Browser test of the page against the simulated supply. Needs Microsoft Edge.
-// Usage: node tests/ui_test.mjs [screenshot.png]
+// Browser test of the page against the simulated supply. Needs Edge or Chrome (or set BROWSER to
+// a Chromium-based browser's executable). Usage: node tests/ui_test.mjs [screenshot.png]
 import { spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -9,7 +9,15 @@ const UI = 'http://127.0.0.1:8399', CTL = 'http://127.0.0.1:8398';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const app = spawn('python', [join(import.meta.dirname, 'fake_app.py')], { stdio: ['ignore', 'pipe', 'ignore'] });
 await new Promise(r => app.stdout.once('data', r));
-const edge = spawn('C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', ['--headless=new', '--disable-gpu',
+const candidates = [process.env.BROWSER,
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
+  'C:/Program Files/Google/Chrome/Application/chrome.exe', `${process.env.LOCALAPPDATA}/Google/Chrome/Application/chrome.exe`,
+  '/usr/bin/google-chrome', '/usr/bin/chromium', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'].filter(Boolean);
+const browser = candidates.find(existsSync);
+if (!browser) { console.log('No Edge or Chrome found; set BROWSER.'); app.kill(); process.exit(2); }
+console.log('Browser:', browser);
+const edge = spawn(browser, ['--headless=new', '--disable-gpu',
   '--remote-debugging-port=9333', `--user-data-dir=${mkdtempSync(join(tmpdir(), 'edge-'))}`, '--window-size=1160,1400', 'about:blank'], { stdio: 'ignore' });
 let pages; for (let i = 0; i < 40; i++) { try { pages = await (await fetch('http://127.0.0.1:9333/json')).json(); if (pages.some(t => t.type === 'page')) break; } catch {} await sleep(250); }
 const ws = new WebSocket(pages.find(t => t.type === 'page').webSocketDebuggerUrl); await new Promise(r => ws.onopen = r);
@@ -36,6 +44,16 @@ try {
   await cmd('Page.navigate', { url: UI + '/' });
   check('three output cards', await until(() => ev('document.querySelectorAll(".card").length === 3')));
   check('no alert bar before any alert', await ev('getComputedStyle(document.getElementById("alert")).display === "none"'));
+  check('version shown', /^v\d+\.\d+\.\d+$/.test(await text('#version')), await text('#version'));
+  check('no power-up warning when it is RST', await ev('getComputedStyle(document.getElementById("ponwarn")).display === "none"'));
+  await fake({ pon: 'RCL3' });  // seen at the next connect
+  await fake({ drop_on: 'OUTP? (@1:3);:VOLT? (@1:3);:CURR? (@1:3);:VOLT:PROT:TRIP? (@1:3);:CURR:PROT:TRIP? (@1:3);:STAT:QUES:INST:ISUM1:COND?;:STAT:QUES:INST:ISUM2:COND?;:STAT:QUES:INST:ISUM3:COND?;:OUTP:TRAC?' });
+  check('power-up warning shown', await until(async () => (await ev('getComputedStyle(document.getElementById("ponwarn")).display !== "none"')) && /3/.test(await text('#pon')), 8000));
+  await click('#ponfix');
+  check('power-up fixed to all off', await until(async () => await ev('getComputedStyle(document.getElementById("ponwarn")).display === "none"'), 8000));
+  await fake({ errors: ['-113,"Undefined header"'] });
+  check('supply error listed, not alarmed', await until(async () => /reported an error: -113/.test(await text('#events')), 6000)
+    && await ev('getComputedStyle(document.getElementById("alert")).display === "none"'));
   check('Ioskeley Mono loaded', await ev('document.fonts.check(\'16px "Ioskeley Mono"\')'));
 
   // Protection fields, applied with the Apply button.
