@@ -39,6 +39,7 @@ class App:
         self.sequences = Store(home / "sequences.json")
         self.settings = Store(home / "settings.json")  # page settings, e.g. an acknowledged power-up state
         self.runner = Runner(self.supply)
+        self.runner.status = lambda: self.sampler.latest["status"]
 
     def state(self):
         return {**self.sampler.view(), "version": VERSION, "pon_ok": self.settings.data.get("pon_ok"),
