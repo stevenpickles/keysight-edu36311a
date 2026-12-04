@@ -14,9 +14,8 @@
 1. Open an issue describing it, and note its number.
 2. Branch from `dev`: `git switch dev && git pull && git switch -c feature/12/daily-log-files`.
 3. Commit, run the tests (below), and push.
-4. Open a pull request into `dev`.
-5. Once it is merged into `dev`, close the issue by hand, with a comment naming the pull request.
-   (GitHub closes issues automatically only for merges into the default branch, `main`.)
+4. Open a pull request into `dev`, with `Closes #12` in its description. `dev` is the repository's
+   default branch, so merging the pull request closes the issue.
 
 ### A release
 
