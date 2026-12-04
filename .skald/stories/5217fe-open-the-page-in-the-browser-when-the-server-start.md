@@ -11,7 +11,6 @@ updated_at: "2026-12-04T15:14:47Z"
 
 Open the page in the default browser once the server is ready, so starting it is one step.
 
-## Requirements
 - After the server is listening (and the supply is found), open `http://127.0.0.1:<port>/` with Python's `webbrowser`.
 - `--no-browser` turns it off, for running it as a service or on a thin client with no screen. Never opens one when the server listens on another address (see the remote-access story).
 - If opening fails, carry on; the address is printed as today.

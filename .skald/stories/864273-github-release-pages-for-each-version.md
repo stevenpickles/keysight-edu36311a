@@ -11,7 +11,6 @@ updated_at: "2026-12-04T15:14:49Z"
 
 Publish a GitHub Release for each version tag, with notes from CHANGELOG.md, so people can see what changed without reading the repository.
 
-## Requirements
 - A Release for `v0.1.0` (already tagged), notes from its CHANGELOG entry.
 - From v0.2.0 on, part of the release steps in CONTRIBUTING: after tagging, `gh release create vX.Y.Z --notes-file <the version's changelog entry>`. Or automate it: a GitHub Actions workflow on `v*` tags that extracts the entry and creates the Release.
 - The source archives GitHub attaches are enough; no extra files.

@@ -11,7 +11,6 @@ updated_at: "2026-12-04T15:11:08Z"
 
 GitHub issue #13. Today the server runs until Ctrl+C, so it's easy to leave it running against a supply that's powered down.
 
-## Requirements
 - A **Stop server** button in the bottom settings section, not in the header next to ALL OFF.
 - Confirmation first. If an output is on or a ramp or sequence is running, the confirmation says outputs stay at their values (no watchdog) and offers ALL OFF first.
 - `POST /api/shutdown` answers, then stops jobs, closes the CSV log and the supply connection, and calls `server.shutdown()` from another thread; the process exits with status 0.
