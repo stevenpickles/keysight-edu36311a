@@ -6,6 +6,8 @@ import argparse
 import json
 import math
 import os
+import signal
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -39,6 +41,27 @@ class App:
         self.sequences = Store(home / "sequences.json")
         self.settings = Store(home / "settings.json")  # page settings, e.g. an acknowledged power-up state
         self.runner = Runner(self.supply)
+        self.closing, self.closed = threading.Lock(), False
+
+    def close(self):
+        """Stop cleanly: end a job (applying its "then all off"), stop reading, close the log and connection.
+
+        Safe to call more than once and from any thread (Ctrl+C, SIGTERM, console close, Stop server).
+        """
+        with self.closing:
+            if self.closed:
+                return
+            self.closed = True
+            job = self.runner.job
+            self.runner.stop()  # ends a job, and applies its "then all off"
+            if job and job["end"] == "off":
+                try:
+                    self.supply.all_off()  # again, in case the job thread had not finished it
+                except Exception as e:
+                    print("ALL OFF NOT CONFIRMED while stopping:", e, flush=True)
+            self.sampler.pause()  # no more queries, and no reconnecting
+            self.sampler.stop_log()
+            self.supply.close()
 
     def state(self):
         return {**self.sampler.view(), "version": VERSION, "pon_ok": self.settings.data.get("pon_ok"),
@@ -156,6 +179,10 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _local(self):
+        port = self.server.server_port
+        return self.headers.get("Host") in (f"127.0.0.1:{port}", f"localhost:{port}")
+
     def _host_ok(self):
         # Blocks DNS rebinding: other sites must not reach the supply.
         port = self.server.server_port
@@ -209,6 +236,15 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, RecursionError):
             return self._send(400, {"error": "bad request"})
 
+        if self.path == "/api/shutdown":
+            # Only from the bench computer itself: behind a proxy, a remote user could stop a server
+            # that nobody can start again.
+            if not self._local():
+                return self._send(403, {"error": "Stop the server from the computer it runs on"})
+            self._send(200, {"stopping": True})
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+            return
+
         def run():
             result = self.server.app.post(self.path, req)
             if result is None:
@@ -246,18 +282,47 @@ def main():
     server.app.supply.serial = args.serial
     server.app.supply.finder = lambda serial: next(((ip, discover.SCPI_PORT) for ip, _ in discover.find(serial)), None)
     server.app.sampler.start()
-    print(f"EDU36311A UI v{VERSION}: http://127.0.0.1:{args.port}/ for the supply at {args.ip}  (Ctrl+C to stop)",
-          flush=True)
+    print(f"EDU36311A UI v{VERSION}: http://127.0.0.1:{args.port}/ for the supply at {args.ip}"
+          "  (Ctrl+C, or Stop server on the page, to stop)", flush=True)
+    run(server)
+
+
+def on_console_close(fn):
+    """Windows: run fn when the console window is closed, or at log-off or shutdown.
+
+    Windows ends the process about 5 s after this handler is called, so fn must be quick.
+    """
+    if os.name != "nt":
+        return
+    import ctypes
+    from ctypes import wintypes
+    handler_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
+
+    def handler(event):
+        if event in (2, 5, 6):  # CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT
+            fn()
+            return True
+        return False  # Ctrl+C and Ctrl+Break go to the signal handlers
+    on_console_close.handler = handler_type(handler)  # must outlive this call
+    ctypes.windll.kernel32.SetConsoleCtrlHandler(on_console_close.handler, True)
+
+
+def run(server):
+    """Serve until Ctrl+C, SIGTERM, Ctrl+Break, the console closing or Stop server, then close cleanly."""
+    def stop(*_):
+        threading.Thread(target=server.shutdown, daemon=True).start()  # not from the serving thread
+    signal.signal(signal.SIGTERM, stop)
+    if hasattr(signal, "SIGBREAK"):
+        signal.signal(signal.SIGBREAK, stop)
+    on_console_close(server.app.close)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        job = server.app.runner.job
-        server.app.runner.stop()  # ends a job, and applies its "then all off"
-        if job and job["end"] == "off":
-            server.app.supply.all_off()  # again, in case the job thread had not finished it
-        server.app.sampler.stop_log()
+        server.server_close()
+        server.app.close()
+        print("Server stopped.", flush=True)
 
 
 if __name__ == "__main__":

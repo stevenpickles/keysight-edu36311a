@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0 (unreleased)
+
+- Stop server, at the bottom of the page: asks first, and offers ALL OFF when an output is on. Only
+  on the computer running the server. Ctrl+C, SIGTERM, Ctrl+Break and closing the console window on
+  Windows now all stop it the same clean way: a job's "then all off" runs, the log and the connection
+  are closed.
+
 ## 0.1.0 (2026-12-03)
 
 First release.

@@ -250,6 +250,16 @@ try {
     && (await text(`${card(1)} .status`)).includes('Off'), 8000), `${await text('#pause')} / ${await text(`${card(1)} .status`)}`);
   if (process.argv[2]) { await ev('document.querySelectorAll("details").forEach(d => d.open = true)'); await sleep(1200);
     const s = await cmd('Page.captureScreenshot', { captureBeyondViewport: true }); writeFileSync(process.argv[2], Buffer.from(s.data, 'base64')); }
+
+  // Stop server, last: the simulated supply's app ends with it. With an output on, the page offers ALL OFF first.
+  check('Stop server shown on this computer', !(await ev('document.getElementById("serverpanel").hidden')));
+  await holdOn(1); await until(async () => (await text(`${card(1)} .status`)).includes('ON'));
+  const ds = dialogs.length, exited = new Promise(r => app.once('exit', code => r(code)));
+  await click('#stopserver');
+  check('Stop server warns that output 1 is on', await until(async () => dialogs.slice(ds).some(d => /Output 1 is on/.test(d))),
+    dialogs.slice(ds).join(' | '));
+  check('page says the server is stopped', await until(async () => /server is stopped/.test(await msg()), 10000), await msg());
+  check('server process exits cleanly', await Promise.race([exited, sleep(10000).then(() => 'still running')]) === 0);
   check('no script errors', errors.length === 0, JSON.stringify(errors));
 } catch (e) { check('test run', false, e.stack); }
 finally { ws.close(); edge.kill(); app.kill(); }
