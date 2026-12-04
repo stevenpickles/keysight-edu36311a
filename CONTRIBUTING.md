@@ -9,6 +9,13 @@
 | `feature/<issue#>/<short-description>` | One change, branched from `dev`, for example `feature/12/daily-log-files`. |
 | `release/<X.Y.Z>` | Preparing a release, branched from `dev`, for example `release/0.1.0`. |
 
+### The board
+
+Work is also tracked on a [Skald](https://pypi.org/project/skald-kanban/) board in `.skald/`, one
+Markdown story per piece of work, tagged `gh:<issue#>` to link it to its GitHub issue. Run
+`skald ls` to list stories or `skald open` to see the board; `.skald/AGENTS.md` describes the
+workflow for coding agents. Story changes are committed with the work they describe.
+
 ### A change
 
 1. Open an issue describing it, and note its number.
