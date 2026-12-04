@@ -21,6 +21,7 @@ class Fake(socketserver.ThreadingTCPServer):
         self.panel = "REM"
         self.idn = "Keysight Technologies,EDU36311A,FAKE,1"
         self.pon = "RST"
+        self.load = [0.0] * 3    # resistor across each output, ohms (0: nothing connected)
         self.modes = [None] * 3  # force an ISUM condition value
         self.ctrip = [0] * 3
         self.pending = [0.0] * 3  # time a delayed turn-off ends (output reads off but still regulates)
@@ -44,7 +45,8 @@ class Fake(socketserver.ThreadingTCPServer):
                  "CURR? MAX,(@1:3)": lambda: fmt([5.15, 1.03, 1.03]),
                  "MEAS:VOLT? (@1:3)": lambda: fmt([v if (o or p > time.time()) and not (t or ct) else 0
                                                    for v, o, p, t, ct in zip(self.v, self.on, self.pending, self.trip, self.ctrip)]),
-                 "MEAS:CURR? (@1:3)": lambda: fmt([0, 0, 0]),
+                 "MEAS:CURR? (@1:3)": lambda: fmt([min(v / r, i) if r and o and not (t or ct) else 0  # V/R, up to the limit
+                                                   for v, i, r, o, t, ct in zip(self.v, self.i, self.load, self.on, self.trip, self.ctrip)]),
                  "VOLT:PROT? (@1:3)": lambda: fmt(self.ovp),
                  "OUTP:DEL:FALL? (@1:3)": lambda: fmt(self.fall),
                  "VOLT:PROT? MIN,(@1:3)": lambda: fmt([.5, 1.5, 1.5]),
@@ -697,6 +699,32 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.fake.on, [0, 0, 0])
         app.post("/api/output", {"ch": 1, "on": True, "gen": app.state()["gen"]})
         self.assertEqual(self.fake.on, [1, 0, 0])
+
+    def test_pause_for_front_panel(self):
+        app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name)); app.sampler.cycle()
+        app.runner.info = {"running": True, "text": "ramp"}
+        with self.assertRaisesRegex(Refused, "Stop the ramp"):
+            app.post("/api/watch", {"on": False})
+        app.runner.info = {"running": False, "text": ""}
+        r = app.post("/api/watch", {"on": False})
+        self.assertIsNotNone(r["state"]["paused"])
+        self.assertEqual(self.fake.panel, "LOC")  # the keys work while paused
+        n = len(self.fake.log)
+        app.sampler.cycle()
+        self.assertEqual(len(self.fake.log), n)  # not a single query while paused
+        for snap in app.sampler.latest.values():
+            snap["t"] -= 60  # old readings: shown as paused, not as "not responding"
+        self.assertIsNotNone(app.state()["paused"])
+        with self.assertRaisesRegex(Refused, "Resume"):
+            app.post("/api/job/start", {"kind": "ramp"})
+        app.post("/api/alloff", {})  # still works
+        self.assertEqual(self.fake.on, [0, 0, 0])
+        with self.assertRaisesRegex(Refused, "true or false"):
+            app.post("/api/watch", {"on": "yes"})
+        app.post("/api/watch", {"on": True})
+        app.sampler.cycle()
+        self.assertGreater(len(self.fake.log), n)
+        self.assertIsNone(app.state()["paused"])
 
     def test_all_off_between_gen_check_and_write_still_wins(self):
         app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name)); app.sampler.cycle()

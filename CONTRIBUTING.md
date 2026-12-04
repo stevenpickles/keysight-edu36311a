@@ -14,7 +14,8 @@
 1. Open an issue describing it, and note its number.
 2. Branch from `dev`: `git switch dev && git pull && git switch -c feature/12/daily-log-files`.
 3. Commit, run the tests (below), and push.
-4. Open a pull request into `dev`.
+4. Open a pull request into `dev`, with `Closes #12` in its description. `dev` is the repository's
+   default branch, so merging the pull request closes the issue.
 
 ### A release
 
@@ -33,6 +34,7 @@
 python -m unittest            # tests against a simulated supply
 node tests/ui_test.mjs        # browser test; finds Edge or Chrome, or set BROWSER
 python tests/fake_app.py      # the page against the simulated supply, on http://127.0.0.1:8399/
+node tests/screenshot.mjs     # retake docs/screenshot.png (about a minute)
 ```
 
 The unit tests run on every push and pull request (GitHub Actions). The browser test runs locally.

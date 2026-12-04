@@ -33,7 +33,9 @@ library: nothing to install besides Python.
 
 ## Requirements
 
-- Python 3.12 or later. Tested on 3.12, 3.13, 3.14 and 3.15 on Windows 11.
+- Python 3.12 or later, no other packages. The unit tests run on 3.12, 3.13 and 3.14 on Ubuntu and
+  Windows (GitHub Actions), and on 3.15 on Windows 11. The browser test and testing with a real
+  supply were on Windows 11 with Edge only.
 - A recent Edge or Chrome. Firefox has not been tested.
 - The supply on your network. Tested with firmware K-01.03.03-01.00-01.03-01.01.
 
@@ -89,6 +91,9 @@ Know these limits:
 - **If this PC or the server stops during a ramp or sequence, outputs stay at their last values.**
   The supply has no watchdog this software can use.
 - **Alerts appear only while the page is open** in a browser tab.
+- **Using the supply's keypad:** while this page reads the supply, its keys are off (remote mode), and
+  even in local mode each reading interrupts typing a value. Click **Pause for front panel** first:
+  the keys work and the page stops reading (no alerts, charts or log) until you click Resume watching.
 - **Turn-off delays:** with one set, the supply reports an output as off at once but keeps it powered
   until the delay ends. The page shows "Turning off" until then. ALL OFF holds such an output at
   0 V and restores its voltage setting afterwards.
@@ -96,8 +101,29 @@ Know these limits:
   in that state comes on when the supply is switched on, with or without this page. The page can't see
   inside saved states, so it asks once: confirm that the state has its outputs off (the warning then
   stays away unless the setting changes), or switch the supply to its reset state at power-up.
-- Other programs using the supply at the same time can interrupt its replies; the page then shows
-  "not responding" for a moment and reconnects.
+
+## Limitations
+
+This is a convenient way to watch a supply over the network, not an oscilloscope or data logger.
+
+- **About one reading every 1.2 s while an output is on.** Outputs that are off are measured every
+  4 s. The supply takes about 0.25 s to measure voltage and 0.45 s to measure current, so this is
+  close to the most it can do.
+- **Voltage and current are read 0.3 to 0.5 s apart,** so watts are approximate on a changing load.
+  A pair interrupted by a change from this page or by an output switching is dropped. A change made
+  elsewhere, such as at the load, can leave one mismatched pair: in testing, 3.301 V with 0.526 A as
+  a load stepped past a 0.5 A limit.
+- **Switch-on surges and pulses shorter than about a second are missed or averaged.** Use an
+  oscilloscope or current probe for those.
+- **Charts show up to 30 minutes.** The server keeps the last 1800 readings in memory. Charts,
+  alerts and the energy and range totals start over when the server restarts.
+- **Energy is added up from consecutive readings.** Gaps longer than 5 s, such as a pause for the
+  front panel, are left out.
+- **CSV log:** about 130 bytes a row, about 0.4 MB an hour. A log stops at 50 MB, about five days.
+  Times are local, with no time zone. Values for an output that is off can be up to 4 s older than
+  the rest of the row.
+- **One program at a time.** Another program, or a second copy of the server, talking to the supply
+  interrupts replies, and the page shows "not responding" for a moment.
 
 ## How it works
 

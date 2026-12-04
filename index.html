@@ -66,6 +66,8 @@
     border: 1px solid var(--line); background: #313139; color: var(--ink); margin-top: 8px; }
   button:disabled { cursor: default; opacity: .45; }
   button.live:not(:disabled) { border: 2px solid var(--edit); }
+  .hbtn { display: flex; gap: 10px; } #pause { width: auto; margin: 0; padding: 0 16px; white-space: nowrap; }
+  #pause.paused { border: 2px solid var(--edit); }
   #alloff { width: auto; margin: 0; background: #b3261e; border-color: #b3261e; color: #fff; padding: 0 22px; white-space: nowrap; }
   :focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
   dl { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; margin: 14px 0 0; font-size: 13px; }
@@ -100,7 +102,7 @@
 </style>
 </head>
 <body>
-<header><div><h1>EDU36311A power supply <small id="version"></small></h1><div id="idn">Connecting…</div></div><button id="alloff">ALL OFF</button></header>
+<header><div><h1>EDU36311A power supply <small id="version"></small></h1><div id="idn">Connecting…</div></div><div class="hbtn"><button id="pause">Pause for front panel</button><button id="alloff">ALL OFF</button></div></header>
 <div id="ponwarn" class="warn" hidden><span>At power-up this supply restores saved state <b id="pon"></b>. If that state has an
   output on, the output comes on when the supply is switched on. This page cannot see inside the saved state.</span>
   <button id="ponok">Outputs are off in that state</button><button id="ponfix">Use reset defaults instead</button></div>
@@ -171,7 +173,9 @@ function say(text, bad = false) { notice = { text, bad, at: Date.now() }; }
 function show() {
   if (notice && Date.now() - (notice.at ?? 0) > (notice.bad ? 30000 : 6000)) notice = null;
   const bad = linkError || (notice && notice.bad);
-  $('msg').textContent = linkError || (notice ? notice.text : '');
+  const paused = !linkError && last?.paused ? `Paused for the front panel since ${new Date(last.paused * 1000).toLocaleTimeString()}: `
+    + 'this page is not reading the supply, so the readings and settings shown are old. ALL OFF still works.' : '';
+  $('msg').textContent = linkError || (notice ? notice.text : paused);
   $('msg').className = bad ? 'bad' : 'good';
 }
 const F = { v: ['Voltage', 'V'], i: ['Current', 'A'], ovp: ['OVP limit', 'V'], ocp_delay: ['OCP delay', 's'],
@@ -406,6 +410,8 @@ const PANEL = { LOC: 'Local: the front panel works normally.', REM: 'Remote: fro
 for (const [id, mode] of [['ploc', 'LOC'], ['prem', 'REM'], ['prwl', 'RWL']])
   $(id).onclick = () => ask(mode === 'RWL', 'Lock every front-panel key? Only this page (or a power cycle) can unlock it.',
     () => call('/api/panel', { mode }), 'Front panel mode changed.');
+$('pause').onclick = () => { if (last) act(() => call('/api/watch', { on: !!last.paused }),
+  r => r.paused ? 'Paused: the front-panel keys work. Resume when you are done.' : 'Watching the supply again.'); };
 $('reset').onclick = () => ask(false, '', () => call('/api/stats/reset', {}), 'Totals reset.');
 
 // Alerts: new trip/fault/CC events raise a banner, a sound and (if allowed) a desktop notification.
@@ -498,6 +504,9 @@ $('span').onchange = charts;
 function renderTools() {
   const off = busy || offline;
   for (const id of ['track', 'beep', 'log', 'psave', 'papply', 'pdel', 'rgo', 'sgo', 'ssave', 'sdel', 'ploc', 'prem', 'prwl', 'reset']) $(id).disabled = off || (id === 'rgo' || id === 'sgo') && last?.job.running;
+  $('pause').disabled = busy || !last || offline && !last.paused || last.job.running;
+  $('pause').classList.toggle('paused', !!last?.paused);
+  $('pause').textContent = last?.paused ? 'Resume watching' : 'Pause for front panel';
   if (!last) return;
   $('track').textContent = `Turn tracking ${last.track ? 'off' : 'on'}`; $('beep').textContent = `Turn beeper ${last.beep ? 'off' : 'on'}`;
   $('log').textContent = last.log.file ? 'Stop CSV log' : 'Start CSV log';
@@ -530,7 +539,7 @@ function render() {
     el.classList.toggle('on', liveNow(c) && !offline && !(c.ovp_trip || c.ocp_trip));
     const tripped = c.ovp_trip || c.ocp_trip;  // the supply still reports a tripped output as on
     el.querySelector('.status').classList.toggle('trip', !!tripped && !offline);
-    el.querySelector('.status').textContent = offline ? '? Unknown' : tripped ? '▲ TRIPPED' : c.on ? '● ON'
+    el.querySelector('.status').textContent = offline ? (last.paused ? '‖ Paused' : '? Unknown') : tripped ? '▲ TRIPPED' : c.on ? '● ON'
       : regulating(c) ? '◐ Turning off' : '○ Off';
     el.querySelector('.meas').textContent = c.meas_v.toFixed(3).padStart(7) + ' V\n' + c.meas_i.toFixed(3).padStart(7) + ' A\n'
       + (c.meas_v * c.meas_i).toFixed(3).padStart(7) + ' W';
@@ -573,7 +582,7 @@ function render() {
 function take(s, force) {
   if (last && s.boot !== last.boot) { seenEvent = null; last = null; }  // server restarted
   if (last && s.seq < last.seq && !force) return false;
-  last = s; offline = false; linkError = '';
+  last = s; offline = !!s.paused; linkError = '';  // paused: what the page shows is no longer current
   return true;
 }
 let lastOk = 0;

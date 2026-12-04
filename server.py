@@ -52,6 +52,18 @@ class App:
         except OSError:
             return result
 
+    def watch(self, r):
+        """Pause or resume reading the supply. Pausing first returns its keys to the front panel."""
+        on = r.get("on")
+        if on is True:
+            return self.fresh(self.sampler.resume())
+        if on is not False:
+            raise Refused("on must be true or false")
+        if self.runner.info["running"]:
+            raise Refused("Stop the ramp or sequence first: it needs readings from the supply")
+        self.supply.set_panel("LOC")
+        return self.fresh(self.sampler.pause())
+
     def apply_preset(self, r):
         return self.supply.apply(preset_changes(self.presets.get(r.get("name"))), r.get("live", False))
 
@@ -101,6 +113,8 @@ class App:
 
     def _post(self, s, p, r):
         if p == "job/start":
+            if self.sampler.paused_at is not None:
+                raise Refused("Resume watching the supply first")
             return self.runner.start(r)
         if p == "job/stop":
             return self.fresh(self.runner.stop())
@@ -112,6 +126,7 @@ class App:
             "beep": lambda: s.set_beep(r.get("on")),
             "limits": lambda: self.set_limits(r),
             "panel": lambda: s.set_panel(r.get("mode")),
+            "watch": lambda: self.watch(r),
             "pon": s.set_power_on_reset,
             "pon/ok": lambda: self.ack_power_on(r),
             "stats/reset": self.sampler.reset_stats,
