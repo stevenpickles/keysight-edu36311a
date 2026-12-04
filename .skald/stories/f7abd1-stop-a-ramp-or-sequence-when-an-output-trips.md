@@ -1,12 +1,12 @@
 ---
 title: "Stop a ramp or sequence when an output trips"
-status: "in_progress"
+status: "review"
 rank: 10
 tags: ["gh:19", "safety", "v0.2.0"]
 blocked_by: []
 assignee: "claude"
 created_at: "2026-12-04T15:53:13Z"
-updated_at: "2026-12-04T15:58:53Z"
+updated_at: "2026-12-04T15:59:05Z"
 ---
 ## Requirements
 
