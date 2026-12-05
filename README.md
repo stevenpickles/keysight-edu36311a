@@ -48,7 +48,8 @@ cd keysight-edu36311a
 python server.py
 ```
 
-then open **http://127.0.0.1:8311/** (`--port` changes the port).
+The page opens in your browser once the supply is found: **http://127.0.0.1:8311/** (`--port`
+changes the port). `--no-browser` leaves the browser alone, for a service or a computer with no screen.
 
 With no address given, the server looks for the supply on your local network. It sends one broadcast
 asking which devices run the VXI-11 instrument service (the method Keysight's own tools use; no mDNS),

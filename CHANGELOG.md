@@ -18,6 +18,8 @@
   the card warns until the setting is lowered. The supply isn't changed automatically.
 - Resume watching locks the front panel again if every key was locked before the pause. While paused
   with an output on, a reminder (banner and beep) every 5 minutes.
+- The page opens in the default browser once the server has found the supply; `--no-browser` turns
+  that off.
 
 ## 0.1.0 (2026-12-03)
 

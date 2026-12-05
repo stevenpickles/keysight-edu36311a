@@ -8,6 +8,7 @@ import math
 import os
 import signal
 import threading
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -279,15 +280,27 @@ class Handler(BaseHTTPRequestHandler):
             super().log_message(fmt, *args)
 
 
-def main():
+def open_page(url):
+    """Open the page in the default browser, without holding up the server; failing is fine."""
+    def go():
+        try:
+            webbrowser.open(url)
+        except Exception as e:
+            print("Could not open a browser:", e, flush=True)
+    threading.Thread(target=go, daemon=True).start()
+
+
+def main(argv=None):
     ap = argparse.ArgumentParser(description=f"Local web UI for a Keysight EDU36311A (v{VERSION})")
     ap.add_argument("--ip", default=os.environ.get("EDU36311A_IP"),
                     help="the supply's IP address (or set EDU36311A_IP); without it, the local network is searched")
     ap.add_argument("--serial", default=os.environ.get("EDU36311A_SERIAL"),
                     help="only use the supply with this serial number (or set EDU36311A_SERIAL)")
     ap.add_argument("--port", type=int, default=8311, help="local port for the page (default 8311)")
+    ap.add_argument("--no-browser", action="store_true",
+                    help="don't open the page in the browser (for a service, or a computer with no screen)")
     ap.add_argument("--version", action="version", version=VERSION)
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     if not args.ip:
         print("Looking for an EDU36311A on the local network…", flush=True)
         found = discover.find(args.serial)
@@ -304,8 +317,11 @@ def main():
     server.app.supply.serial = args.serial
     server.app.supply.finder = lambda serial: next(((ip, discover.SCPI_PORT) for ip, _ in discover.find(serial)), None)
     server.app.sampler.start()
-    print(f"EDU36311A UI v{VERSION}: http://127.0.0.1:{args.port}/ for the supply at {args.ip}"
+    url = f"http://127.0.0.1:{server.server_port}/"
+    print(f"EDU36311A UI v{VERSION}: {url} for the supply at {args.ip}"
           "  (Ctrl+C, or Stop server on the page, to stop)", flush=True)
+    if not args.no_browser:
+        open_page(url)  # already listening, so the page loads even before serving starts
     run(server)
 
 
