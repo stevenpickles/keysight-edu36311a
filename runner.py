@@ -366,6 +366,22 @@ class Stopped(Exception):
     pass
 
 
+class Tripped(Stopped):
+    """An output tripped or reported a fault while a job ran."""
+
+
+def trips(status):
+    """Outputs that have tripped or report a hardware fault, as text: "output 2 tripped (over-current)"."""
+    found = []
+    for c in (status or {}).get("channels", []):
+        why = [name for k, name in (("ovp_trip", "over-voltage"), ("ocp_trip", "over-current")) if c.get(k)]
+        if c.get("mode") == 3:
+            why.append("hardware fault")
+        if why:
+            found.append(f"output {c['ch']} tripped ({', '.join(why)})")
+    return found
+
+
 class Runner:
     """Runs one ramp or sequence at a time."""
 
@@ -374,6 +390,7 @@ class Runner:
         self.lock = threading.Lock()
         self.job = None
         self.info = {"running": False, "text": ""}
+        self.status = lambda: None  # the newest status reading; the server connects it to the sampler
         supply.before_all_off = self.cancel
 
     def cancel(self, by_all_off=True):
@@ -387,7 +404,20 @@ class Runner:
             # An all-off at any time since the request began also ends the job.
             if job["stop"].is_set() or gen != self.supply.gen:
                 raise Stopped
+            # A trip ends the job: later steps must not drive a circuit that has just failed.
+            found = trips(self.status())
+            if found:
+                raise Tripped("; ".join(found))
         return check
+
+    @staticmethod
+    def _wait(job, seconds, check):
+        """Wait between steps, still noticing a trip within about 0.2 s."""
+        end = time.monotonic() + seconds
+        while not job["stop"].wait(min(0.2, max(0.0, end - time.monotonic()))):
+            check()
+            if time.monotonic() >= end:
+                return
 
     def start(self, spec):
         if type(spec) is not dict:
@@ -396,6 +426,9 @@ class Runner:
         if end not in ("hold", "off"):
             raise Refused("end must be hold or off")
         live = spec.get("live") is True
+        found = trips(self.status())
+        if found:
+            raise Refused(f"Clear the trip first: {'; '.join(found)}")
         gen = self.supply.current_gen()
         job = {"stop": threading.Event(), "end": end}
         check = self._check(job, gen)
@@ -418,6 +451,8 @@ class Runner:
         text, failed = "finished", False
         try:
             work()
+        except Tripped as e:
+            text, failed = f"stopped: {e}", True
         except Stopped:
             text = "stopped"
         except Refused as e:
@@ -462,7 +497,7 @@ class Runner:
                              "text": f"ramp output {ch}: {value:.3f} {SETTINGS[key][3]} ({frac:.0%})"}
                 if frac >= 1:
                     return
-                job["stop"].wait(0.5)
+                self._wait(job, 0.5, check)
         return work
 
     def _sequence(self, spec, live, check, job):
@@ -481,6 +516,6 @@ class Runner:
                     self.supply.apply({ch: want}, True, check)
                 if on is not None:
                     self.supply.set_output(ch, on, check)
-                job["stop"].wait(wait)
+                self._wait(job, wait, check)
             check()
         return work

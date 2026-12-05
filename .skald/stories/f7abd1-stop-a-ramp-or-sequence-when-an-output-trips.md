@@ -1,11 +1,12 @@
 ---
 title: "Stop a ramp or sequence when an output trips"
-status: "ready"
-rank: 5
+status: "review"
+rank: 10
 tags: ["gh:19", "safety", "v0.2.0"]
 blocked_by: []
+assignee: "claude"
 created_at: "2026-12-04T15:53:13Z"
-updated_at: "2026-12-04T15:54:00Z"
+updated_at: "2026-12-04T15:59:05Z"
 ---
 ## Requirements
 
@@ -19,7 +20,10 @@ A running ramp or sequence ignores protection trips. Its only check (`Runner._ch
 - The trip alert itself is unchanged.
 
 ## Acceptance
-- [ ] Unit test: a sequence stops at the next step after the fake supply trips an output; later steps aren't sent.
-- [ ] Unit test: a ramp stops when its output trips; with "then all off", every output is off afterwards.
-- [ ] Unit test: starting a job with an output tripped is refused.
+- [x] Unit test: a sequence stops at the next step after the fake supply trips an output; later steps aren't sent.
+- [x] Unit test: a ramp stops when its output trips; with "then all off", every output is off afterwards.
+- [x] Unit test: starting a job with an output tripped is refused.
 - [ ] Real supply: a sequence with OCP set and the load pushed over the limit stops at the trip.
+
+## [claude] 2026-12-04 15:58 UTC · decision
+Runner reads the sampler's newest status from memory (server.py wires runner.status), never a supply query inside a write: a query there would deadlock on the supply lock. Waits between steps poll every 0.2 s via Runner._wait. Unit tests 1-3 done; real-supply check (4) left for the bench.

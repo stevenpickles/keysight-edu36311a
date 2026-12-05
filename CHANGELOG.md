@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0 (unreleased)
+
+- A ramp or sequence stops when any output trips (over-voltage, over-current or a hardware fault),
+  within about 0.2 s, even during a step's wait, and honours its "then all off". Its status names
+  the output and the protection. A job can't start while an output is tripped.
+
 ## 0.1.0 (2026-12-03)
 
 First release.
