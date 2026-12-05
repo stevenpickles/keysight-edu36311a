@@ -9,6 +9,9 @@
   on the computer running the server. Ctrl+C, SIGTERM, Ctrl+Break and closing the console window on
   Windows now all stop it the same clean way: a job's "then all off" runs, the log and the connection
   are closed.
+- The alerts list shows "Output N turned on" and "Output N turned off" whenever an output changes,
+  from the page, the front panel or a job. A turn-off with a delay is listed when the output actually
+  stops. No banner or sound.
 
 ## 0.1.0 (2026-12-03)
 

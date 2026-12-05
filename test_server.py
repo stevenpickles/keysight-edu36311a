@@ -437,7 +437,8 @@ class Tests(unittest.TestCase):
         self.assertEqual(st["i"], [1.0, 1.0])
         self.assertIsNone(s.view()["stats"][1]["v"])
         self.fake.trip[1] = 1; s.cycle()
-        self.assertEqual([e["kind"] for e in s.view()["events"]], ["trip"])
+        self.assertEqual([e["text"] for e in s.view()["events"]],
+                         ["Output 1 turned on", "Output 2 tripped: over-voltage protection"])
         s.reset_stats()
         self.assertEqual(s.view()["stats"][0]["ah"], 0)
 
@@ -622,16 +623,30 @@ class Tests(unittest.TestCase):
         s.cycle(); s.cycle()
         self.assertEqual(s.view()["stats"][0]["v"], [5.05, 5.05])
 
+    def test_on_off_events_once_per_change_and_not_for_trips(self):
+        s = self.sampler()
+        def st(t, on, mode=0, trip=False):
+            return {"t": t, "channels": [{"ch": 1, "on": on, "mode": mode, "ovp_trip": False, "ocp_trip": trip}]}
+        seq = [st(0, False), st(1, True, 2), st(1.2, True, 2), st(2, False, 2),  # off, but a turn-off delay
+               st(3, False, 0), st(3.5, True, 2), st(6, True, 4, trip=True), st(7, False, 0, trip=True),
+               st(8, False, 0)]
+        for p, c in zip(seq, seq[1:]):
+            s._events(p, c)
+        self.assertEqual([(e["t"], e["kind"], e["text"]) for e in s.events if e["kind"] != "trip"],
+                         [(1, "info", "Output 1 turned on"), (3, "info", "Output 1 turned off"),
+                          (3.5, "info", "Output 1 turned on")])
+        self.assertEqual([e["kind"] for e in s.events].count("trip"), 1)
+
     def test_cc_alert_needs_one_second(self):
         s = self.sampler()
         def st(t, on, mode):
             return {"t": t, "channels": [{"ch": 1, "on": on, "mode": mode, "ovp_trip": False, "ocp_trip": False}]}
         s._events(st(0, False, 0), st(10.0, True, 1))   # switch on: brief CC while charging
         s._events(st(10.0, True, 1), st(10.04, True, 2))
-        self.assertEqual(list(s.events), [])
+        self.assertEqual([e["kind"] for e in s.events], ["info"])  # turned on, but no CC alert
         for t in (20.0, 20.5, 21.1):                      # a real overload, 1.1 s long
             s._events(st(t - 0.1, True, 1 if t > 20.0 else 2), st(t, True, 1))
-        self.assertEqual([e["kind"] for e in s.events], ["cc"])
+        self.assertEqual([e["kind"] for e in s.events], ["info", "cc"])
 
     def test_output_turned_off_is_measured_until_discharged(self):
         s = Sampler(self.s, Path(self.dir.name) / "logs", period=0, status_every=0)
