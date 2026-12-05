@@ -1,0 +1,36 @@
+name: release
+
+# A GitHub Release for each version tag, with that version's CHANGELOG.md entry as its notes.
+# Runs when a vX.Y.Z tag is pushed; "Run workflow" makes one for a tag that already exists.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "An existing tag, for example v0.1.0"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Notes from CHANGELOG.md
+        run: |
+          # The lines under "## X.Y.Z (date)", up to the next "## " heading.
+          awk -v v="${TAG#v}" '/^## /{p = ($2 == v); next} p' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "CHANGELOG.md has no entry for ${TAG#v}"; exit 1
+          fi
+          cat notes.md
+      - name: Create the release
+        run: gh release create "$TAG" --verify-tag --title "$TAG" --notes-file notes.md
