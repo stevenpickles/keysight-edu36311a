@@ -93,6 +93,8 @@ Know these limits:
   The supply's over-voltage limit is the one protection it enforces itself.
 - **If this PC or the server stops during a ramp or sequence, outputs stay at their last values.**
   The supply has no watchdog this software can use.
+- **A trip stops a ramp or sequence.** If any output trips while one runs, it stops (and turns
+  everything off if it was set to), so later steps don't drive a circuit that has just failed.
 - **Alerts appear only while the page is open** in a browser tab.
 - **Using the supply's keypad:** while this page reads the supply, its keys are off (remote mode), and
   even in local mode each reading interrupts typing a value. Click **Pause for front panel** first:

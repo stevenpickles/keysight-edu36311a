@@ -337,6 +337,49 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.fake.on, [0, 0, 0])
         self.assertFalse(r.info["running"])
 
+    def tripping_runner(self):
+        r = Runner(self.s)  # status from memory, as the server gives it (never a query inside a write)
+        f = self.fake
+        r.status = lambda: {"channels": [{"ch": n + 1, "ovp_trip": f.trip[n], "ocp_trip": f.ctrip[n], "mode": 2}
+                                         for n in range(3)]}
+        return r
+
+    def test_sequence_stops_when_an_output_trips(self):
+        r = self.tripping_runner()
+        r.start({"kind": "sequence", "live": True, "steps": [
+            {"ch": 1, "v": 2.0, "on": True, "wait": 3}, {"ch": 2, "on": True}]})
+        time.sleep(.5)
+        self.fake.trip[0] = 1  # over-voltage on output 1 during the wait
+        t0 = time.monotonic()
+        info = self.wait_job(r)
+        self.assertLess(time.monotonic() - t0, 1.5)  # noticed during the wait, not after it
+        self.assertIn("output 1 tripped (over-voltage)", info["text"])
+        self.assertTrue(info["failed"])
+        self.assertEqual(self.fake.on[1], 0)  # the next step never ran
+
+    def test_ramp_stops_on_trip_and_ends_off(self):
+        r = self.tripping_runner()
+        self.fake.on[1] = 1
+        r.start({"kind": "ramp", "ch": 1, "key": "v", "to": 4, "seconds": 3, "end": "off"})
+        time.sleep(.6)
+        self.fake.ctrip[2] = 1  # over-current on another output
+        info = self.wait_job(r)
+        self.assertIn("output 3 tripped (over-current)", info["text"])
+        self.assertIn("outputs off", info["text"])
+        self.assertEqual(self.fake.on, [0, 0, 0])
+        self.assertGreater(self.fake.v[0], 4)  # from 5.05 V down to 4 V: stopped before the end
+
+    def test_server_gives_jobs_the_sampler_status(self):
+        app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name)); app.sampler.cycle()
+        self.assertIs(app.runner.status(), app.sampler.latest["status"])
+
+    def test_job_refused_while_an_output_is_tripped(self):
+        r = self.tripping_runner()
+        self.fake.trip[1] = 1
+        with self.assertRaisesRegex(Refused, "Clear the trip first: output 2 tripped"):
+            r.start({"kind": "sequence", "live": True, "steps": [{"ch": 1, "on": True}]})
+        self.assertEqual(self.fake.on, [0, 0, 0])
+
     def test_sequence_end_off_and_validation(self):
         r = Runner(self.s)
         with self.assertRaisesRegex(Refused, "Confirm"):
