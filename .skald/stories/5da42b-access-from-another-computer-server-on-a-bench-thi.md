@@ -1,11 +1,12 @@
 ---
 title: "Access from another computer (server on a bench thin client)"
-status: "backlog"
-rank: 40
+status: "review"
+rank: 70
 tags: ["enhancement", "gh:18", "security", "v0.2.0"]
 blocked_by: []
+assignee: "claude"
 created_at: "2026-12-04T15:14:52Z"
-updated_at: "2026-12-04T15:53:49Z"
+updated_at: "2026-12-05T15:44:03Z"
 ---
 ## Requirements
 
@@ -27,8 +28,8 @@ So the server keeps listening on 127.0.0.1 only, and nginx on the same machine i
 
 ## Acceptance
 
-- [ ] Default behaviour unchanged: 127.0.0.1 only, no extra hosts.
-- [ ] Unit tests: an allowed name is accepted; an unlisted Host gets 403; a POST with a foreign Origin is refused.
+- [x] Default behaviour unchanged: 127.0.0.1 only, no extra hosts.
+- [x] Unit tests: an allowed name is accepted; an unlisted Host gets 403; a POST with a foreign Origin is refused.
 - [ ] Through nginx with HTTPS, the page works from another computer: readings, a change, turning an output on and off, ALL OFF.
 - [ ] README section with the nginx example and service unit, checked on the thin client; line 85 and PLAN.md corrected.
 
@@ -38,3 +39,6 @@ Before building: (1) sign-in by password (typed once, kept in a session cookie) 
 ## [claude] 2026-12-04 15:20 UTC · decision
 Answers Q1 [claude] 2026-12-04 15:14 UTC · Before building: (1) sign-in by password (typed once, kept in a session cookie) or by a long token in the URL/bookmark? (2) plain HTTP on a trusted bench network, built-in TLS, or behind a reverse proxy? (3) several viewers with anyone able to control, or one controller at a time with others watching?
 No sign-in. HTTPS through an nginx reverse proxy on the thin client, not built into the server. Anyone who can reach the page may control the supply.
+
+## [claude] 2026-12-05 15:44 UTC
+Built on feature/18/remote-access. Left for the bench: through nginx with HTTPS from another computer (readings, a change, on/off, ALL OFF), and checking the README nginx block and service unit on the thin client. The proxy must pass $host (never carries a port), so Host 127.0.0.1:<port> can only come from this computer; shutdown also refuses a non-local Origin.
