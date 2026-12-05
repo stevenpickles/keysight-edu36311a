@@ -34,6 +34,10 @@ workflow for coding agents. Story changes are committed with the work they descr
    `git switch main && git pull && git tag -a v0.1.0 -m "v0.1.0" && git push origin v0.1.0`.
 5. Merge `main` back into `dev` so the release fixes are not lost:
    `git switch dev && git merge main && git push`.
+6. Pushing the tag runs the `release` workflow (`.github/workflows/release.yml`). It publishes a
+   GitHub Release named after the tag, with that version's `CHANGELOG.md` entry as its notes, and
+   fails if the entry is missing. Check it under Releases. For a tag that has no Release yet:
+   `gh workflow run release -f tag=v0.1.0`.
 
 ## Tests
 
