@@ -48,8 +48,9 @@ cd keysight-edu36311a
 python server.py
 ```
 
-The page opens in your browser when the server starts (after finding the supply, if it searched): **http://127.0.0.1:8311/** (`--port`
-changes the port). `--no-browser` leaves the browser alone, for a service or a computer with no screen.
+The page opens in your browser when the server starts (after finding the supply, if it searched):
+**http://127.0.0.1:8311/** (`--port` changes the port). `--no-browser` leaves the browser
+alone, for a service or a computer with no screen.
 
 With no address given, the server looks for the supply on your local network. It sends one broadcast
 asking which devices run the VXI-11 instrument service (the method Keysight's own tools use; no mDNS),
@@ -69,7 +70,8 @@ Stop it with **Stop server** at the bottom of the page (only on the computer run
 Ctrl+C. If an output is on, the page offers to turn everything off first. The server also stops
 cleanly when it gets SIGTERM (a service manager), when its terminal is closed, or, on Windows, when
 its console window is closed: a ramp or sequence set to end with all outputs off does so, and the
-CSV log is closed. Outputs that are on otherwise stay on; the supply has no watchdog.
+CSV log is closed. Outputs that are on otherwise stay on; the supply has no watchdog. If that
+final ALL OFF isn't confirmed, the server says so and exits with status 1.
 
 Your limits, presets and sequences are saved next to `server.py` in `limits.json`, `presets.json`
 and `sequences.json`, and CSV logs in `logs/`.
@@ -81,8 +83,9 @@ on the network. The server still listens on 127.0.0.1 only. nginx on the same co
 thing other computers reach: it provides HTTPS and passes requests to the server.
 
 > **Anyone who can reach the page controls the supply.** There is no sign-in. A remote user can switch
-> an output on while someone is working on the circuit, lock every front-panel key, or pause watching. Keep it to a trusted network. If you need
-> more, add nginx basic auth or client certificates.
+> an output on while someone is working on the circuit, lock every front-panel key,
+> or pause watching. Keep it to a trusted network. If you need more, add nginx basic auth or client
+> certificates.
 
 Start the server with the name people will use, and without a browser:
 
@@ -201,7 +204,8 @@ This is a convenient way to watch a supply over the network, not an oscilloscope
   older than the rest of the row. Columns: `time`, then `on`, `set_v`, `set_i`, `v` and `i` for each
   output, then `mode1` to `mode3` at the end: `CV`, `CC`, `off`, `tripped-ovp`, `tripped-ocp`,
   `fault`, `unregulated` (on, but not yet regulating, as during a turn-on delay) or `mode<number>` for
-  anything else the supply reports. The supply reports a tripped output as on, so `on` reads 1 with a `tripped-…` mode.
+  anything else the supply reports. The supply reports a tripped output as on, so `on` reads 1
+  with a `tripped-…` mode.
 - **One program at a time.** Another program, or a second copy of the server, talking to the supply
   interrupts replies, and the page shows "not responding" for a moment.
 

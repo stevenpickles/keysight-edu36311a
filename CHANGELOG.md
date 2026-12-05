@@ -24,6 +24,7 @@
 - Access from other computers through a reverse proxy: `--allow-host NAME` accepts that host name,
   and changes must come from `https://NAME`. The README has an nginx and systemd example. The
   server still listens on 127.0.0.1 only, and Stop server stays local.
+- The server exits with status 1 if a job's "then all off" isn't confirmed while stopping.
 
 ## 0.1.0 (2026-12-03)
 

@@ -980,6 +980,38 @@ class Tests(unittest.TestCase):
             self.assertEqual((before, self.fake.panel), (before, after))
             self.assertEqual(r.get("panel"), "RWL" if after == "RWL" else None)
 
+    def test_resume_reports_a_garbled_reply_when_locking_again(self):
+        from unittest import mock
+        app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name)); app.sampler.cycle()
+        self.fake.panel = "RWL"
+        app.post("/api/watch", {"on": False})
+        orig = app.supply.set_panel
+        def garbled(mode):
+            if mode == "RWL":
+                raise ValueError("could not convert string to float: '#'")
+            return orig(mode)
+        with mock.patch.object(app.supply, "set_panel", side_effect=garbled):
+            r = app.post("/api/watch", {"on": True})
+        self.assertIn("not locked again", r["warning"])
+        self.assertIsNone(app.sampler.paused_at)  # watching again all the same
+        self.assertEqual(self.fake.panel, "LOC")
+
+    def test_exit_status_says_whether_the_final_all_off_was_confirmed(self):
+        from http.server import ThreadingHTTPServer
+        from unittest import mock
+        import server
+        for fails, status in ((False, 0), (True, 1)):
+            h = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+            h.app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name)); h.app.sampler.cycle()
+            h.app.post("/api/job/start", {"kind": "sequence", "live": True, "end": "off",
+                                          "steps": [{"ch": 2, "on": True, "wait": 30}]})
+            time.sleep(.3)
+            off = mock.patch.object(h.app.supply, "all_off", side_effect=OSError("no answer") if fails else None,
+                                    wraps=h.app.supply.all_off)
+            with off, mock.patch("signal.signal"), mock.patch("server.on_console_close"):
+                got = server.run(h, ready=lambda: threading.Thread(target=h.shutdown, daemon=True).start())
+            self.assertEqual((fails, got, h.app.off_failed), (fails, status, fails))
+
     def test_all_off_between_gen_check_and_write_still_wins(self):
         app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name)); app.sampler.cycle()
         seen = app.state()["gen"]

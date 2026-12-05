@@ -271,9 +271,19 @@ try {
   if (process.argv[2]) { await ev('document.querySelectorAll("details").forEach(d => d.open = true)'); await sleep(1200);
     const s = await cmd('Page.captureScreenshot', { captureBeyondViewport: true }); writeFileSync(process.argv[2], Buffer.from(s.data, 'base64')); }
 
-  // Paused with an output on: a reminder (banner) after the interval, shortened here.
-  await holdOn(1); await until(async () => (await text(`${card(1)} .status`)).includes('ON'));
+  // Paused with every output off: still a reminder (one may be switched on at the front panel),
+  // after the interval, shortened here.
   await ev('remindMs = 1500'); await click('#alertok');
+  await until(async () => !(await ev('document.getElementById("pause").disabled'))); await click('#pause');
+  await until(async () => (await text('#pause')) === 'Resume watching');
+  check('reminder while paused with every output off', /Still paused for the front panel \(an output may/.test(await until(async () =>
+    !(await ev('document.getElementById("alert").hidden')) && text('#alerttext'), 6000)), await text('#alerttext'));
+  await click('#alertok'); await click('#pause');
+  await until(async () => (await text('#pause')) === 'Pause for front panel');
+
+  // Paused with an output on: the reminder names it.
+  await holdOn(1); await until(async () => (await text(`${card(1)} .status`)).includes('ON'));
+  await click('#alertok');
   await until(async () => !(await ev('document.getElementById("pause").disabled'))); await click('#pause');
   await until(async () => (await text('#pause')) === 'Resume watching');
   check('no reminder at once', await ev('document.getElementById("alert").hidden'));

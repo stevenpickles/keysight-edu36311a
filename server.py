@@ -45,6 +45,7 @@ class App:
         self.runner = Runner(self.supply)
         self.runner.status = lambda: self.sampler.latest["status"]
         self.closing, self.closed = threading.Lock(), False
+        self.off_failed = False  # stopping: a job's "then all off" was not confirmed
         self.panel_before = None  # front panel mode before a pause; Resume restores a lock (RWL)
 
     def close(self):
@@ -62,6 +63,7 @@ class App:
                 try:
                     self.supply.all_off()  # again, in case the job thread had not finished it
                 except Exception as e:
+                    self.off_failed = True
                     print("ALL OFF NOT CONFIRMED while stopping:", e, flush=True)
             self.sampler.pause()  # no more queries, and no reconnecting
             self.sampler.stop_log()
@@ -359,7 +361,7 @@ def main(argv=None):
         print("Also accepting, through a reverse proxy: " + ", ".join(f"https://{n}/" for n in names), flush=True)
     if not args.no_browser:
         open_page(url)  # already listening, so the page loads even before serving starts
-    run(server)
+    return run(server)
 
 
 def on_console_close(fn):
@@ -386,7 +388,8 @@ def run(server, ready=lambda: None):
     """Serve until Ctrl+C, SIGTERM, Ctrl+Break, the console closing or Stop server, then close cleanly.
 
     ready() is called once the handlers are in place: a signal before then would end the process
-    without closing it cleanly."""
+    without closing it cleanly. Returns the exit status: 1 if a job's "then all off" was not
+    confirmed, so a service manager or script sees it."""
     def stop(*_):
         threading.Thread(target=server.shutdown, daemon=True).start()  # not from the serving thread
     signal.signal(signal.SIGTERM, stop)
@@ -403,8 +406,10 @@ def run(server, ready=lambda: None):
     finally:
         server.server_close()
         server.app.close()
-        print("Server stopped.", flush=True)
+        print("Server stopped." if not server.app.off_failed
+              else "Server stopped, but ALL OFF was not confirmed: check the outputs.", flush=True)
+    return 1 if server.app.off_failed else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
