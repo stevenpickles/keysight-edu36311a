@@ -66,9 +66,9 @@ DHCP lease, the server searches for that serial again (at most every 30 s) and r
 
 Stop it with **Stop server** at the bottom of the page (only on the computer running it), or with
 Ctrl+C. If an output is on, the page offers to turn everything off first. The server also stops
-cleanly when it gets SIGTERM (a service manager) or, on Windows, when its console window is closed:
-a ramp or sequence set to end with all outputs off does so, and the CSV log is closed. Outputs that
-are on otherwise stay on; the supply has no watchdog.
+cleanly when it gets SIGTERM (a service manager), when its terminal is closed, or, on Windows, when
+its console window is closed: a ramp or sequence set to end with all outputs off does so, and the
+CSV log is closed. Outputs that are on otherwise stay on; the supply has no watchdog.
 
 Your limits, presets and sequences are saved next to `server.py` in `limits.json`, `presets.json`
 and `sequences.json`, and CSV logs in `logs/`.
@@ -132,8 +132,9 @@ This is a convenient way to watch a supply over the network, not an oscilloscope
 - **CSV log:** about 145 bytes a row, about 0.45 MB an hour. A log stops at 50 MB, about four and a
   half days. Times are local, with no time zone. Values for an output that is off can be up to 4 s
   older than the rest of the row. Columns: `time`, then `on`, `set_v`, `set_i`, `v` and `i` for each
-  output, then `mode1` to `mode3` at the end: `CV`, `CC`, `off`, `tripped-ovp`, `tripped-ocp` or
-  `fault`. The supply reports a tripped output as on, so `on` reads 1 with a `tripped-…` mode.
+  output, then `mode1` to `mode3` at the end: `CV`, `CC`, `off`, `tripped-ovp`, `tripped-ocp`,
+  `fault`, `unregulated` (on, but not yet regulating, as during a turn-on delay) or `mode<number>` for
+  anything else the supply reports. The supply reports a tripped output as on, so `on` reads 1 with a `tripped-…` mode.
 - **One program at a time.** Another program, or a second copy of the server, talking to the supply
   interrupts replies, and the page shows "not responding" for a moment.
 

@@ -127,7 +127,7 @@ class App:
             now = self.supply._locked(self.supply._read_status)["channels"][ch - 1]
             above = [{"ch": ch, "k": k, "set": now[f"set_{k}"], "cap": cap[k]} for k in ("v", "i")
                      if cap[k] is not None and now[f"set_{k}"] > cap[k] + 1e-9]
-        except OSError:
+        except (OSError, ValueError):  # no answer, or a garbled one: the limit is saved all the same
             above = None  # unknown; the card shows it once the supply answers
         if r.get("ovp") is True and r.get("v") is not None:
             if self.supply.ranges is None:
@@ -336,6 +336,8 @@ def run(server):
     signal.signal(signal.SIGTERM, stop)
     if hasattr(signal, "SIGBREAK"):
         signal.signal(signal.SIGBREAK, stop)
+    if hasattr(signal, "SIGHUP"):  # the terminal closed (Linux, macOS)
+        signal.signal(signal.SIGHUP, stop)
     on_console_close(server.app.close)
     try:
         server.serve_forever()

@@ -331,18 +331,25 @@ async function saveCaps(ch, el) {
   if (!c) return;
   const ovp = el.querySelector('[data-capovp]').checked && c.v !== null && c.v !== undefined;
   if (ovp && isLive(ch) && !confirm(`Output ${ch} is on. Change its over-voltage limit now?`)) return;
-  let above = [];
+  let fill = [];
   const saved = ovp ? `Limits saved; over-voltage limit for output ${ch} set just above.` : `Limits for output ${ch} saved.`;
   if (await act(() => call('/api/limits', { ch, ...c, ovp, live: ovp && isLive(ch) }), r => {
-    above = r.above || [];
+    const above = r.above || [];
     if (!above.length) return saved;
     // Allowed (a limit restricts later changes), but say so plainly. The supply isn't changed.
+    // A value already typed at or below the limit is kept; otherwise the field gets the limit,
+    // rounded down so Apply doesn't refuse it.
+    const typed = a => { const inp = el.querySelector(`[data-set=${a.k}]`);
+      const x = inp.classList.contains('dirty') ? parseValue(inp.value, F[a.k][1]) : null; return x !== null && x <= a.cap + 1e-9; };
+    fill = above.filter(a => !typed(a));
     const what = above.map(a => `${a.set} ${F[a.k][1]}, above the ${a.cap} ${F[a.k][1]} limit`).join(', and ');
-    return `Output ${ch} is set to ${what} you just saved. Lower it? The field now holds the limit: `
+    return `Output ${ch} is set to ${what} you just saved. Lower it? `
+      + (fill.length ? 'The field now holds the limit: ' : 'What you typed is within it: ')
       + (isLive(ch) ? 'press and hold “Hold to apply live”.' : 'press Apply.');
   })) {
     el.querySelectorAll('[data-cap]').forEach(clean);
-    for (const a of above) { const inp = el.querySelector(`[data-set=${a.k}]`); put(inp, a.cap.toFixed(3)); inp.classList.add('dirty'); }
+    for (const a of fill) { const inp = el.querySelector(`[data-set=${a.k}]`);
+      put(inp, (Math.floor(a.cap * 1000 + 1e-6) / 1000).toFixed(3)); inp.classList.add('dirty'); }
     render();
   }
 }
@@ -434,7 +441,8 @@ $('stopserver').onclick = async () => {
   const known = last && !offline;  // with the supply not answering, its outputs are unknown
   const live = known ? last.channels.filter(c => liveNow(c)).map(c => c.ch) : [], job = known && last.job.running;
   if (!known) {
-    if (!confirm('Stop the server? The supply is not answering, so this page cannot tell whether any output is on.')) return;
+    const why = last?.paused ? 'Watching is paused' : 'The supply is not answering';
+    if (!confirm(`Stop the server? ${why}, so this page cannot tell whether any output is on.`)) return;
   } else if (live.length || job) {
     const what = [live.length ? `Output ${live.join(', ')} ${live.length > 1 ? 'are' : 'is'} on` : '',
       job ? 'a ramp or sequence is running' : ''].filter(Boolean).join(' and ');
