@@ -62,7 +62,7 @@ async function hold(sel, ms = 1300, touch = false) {
     await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 });
   }
   stop = true; await watch;
-  holdLog.push({ sel, disabledAtStart: waited, disabledDuring: flips.length });
+  holdLog.push({ sel, stillDisabled: waited, disabledDuring: flips.length });
 }
 // Mouse down only (no release), and the release on its own.
 async function mouseAt(sel, type) { await ev(`document.querySelector(${JSON.stringify(sel)}).scrollIntoView({ block: "center" })`); const r = await rect(sel);
@@ -123,6 +123,8 @@ try {
   check('voltage field holds the limit', (await ev('document.getElementById("v1").value')) === '5.000' && await ev('document.getElementById("v1").classList.contains("dirty")'));
   await click(`${card(1)} [data-b=apply]`);
   check('lowering the setting clears the warning', await until(async () => (await text(`${card(1)} [data-f=capwarn]`)) === ''), await text(`${card(1)} [data-f=capwarn]`));
+  // That Apply must finish (the button is disabled while busy) before the next one, or the click is lost.
+  await until(async () => /read back/.test(await msg()) && !(await ev('busy')));
   await type('#v1', '5.2'); await click(`${card(1)} [data-b=apply]`);
   check('limit refuses 5.2 V', /above your 5 V limit/.test(await until(async () => /limit/.test(await msg()) && msg())), await msg());
 
@@ -291,6 +293,6 @@ try {
   check('no script errors', errors.length === 0, JSON.stringify(errors));
 } catch (e) { check('test run', false, e.stack); }
 finally { ws.close(); edge.kill(); app.kill(); }
-if (failed) console.log('holds on a disabled button: ' + JSON.stringify(holdLog.filter(h => h.disabledAtStart || h.disabledDuring)));
+if (failed) console.log('holds on a disabled button: ' + JSON.stringify(holdLog.filter(h => h.stillDisabled || h.disabledDuring)));
 console.log(failed ? `${failed} FAILED` : 'ALL PASSED');
 process.exit(failed ? 1 : 0);
