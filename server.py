@@ -326,6 +326,8 @@ def run(server):
     signal.signal(signal.SIGTERM, stop)
     if hasattr(signal, "SIGBREAK"):
         signal.signal(signal.SIGBREAK, stop)
+    if hasattr(signal, "SIGHUP"):  # the terminal closed (Linux, macOS)
+        signal.signal(signal.SIGHUP, stop)
     on_console_close(server.app.close)
     try:
         server.serve_forever()

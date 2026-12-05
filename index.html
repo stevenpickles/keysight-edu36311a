@@ -433,7 +433,8 @@ $('stopserver').onclick = async () => {
   const known = last && !offline;  // with the supply not answering, its outputs are unknown
   const live = known ? last.channels.filter(c => liveNow(c)).map(c => c.ch) : [], job = known && last.job.running;
   if (!known) {
-    if (!confirm('Stop the server? The supply is not answering, so this page cannot tell whether any output is on.')) return;
+    const why = last?.paused ? 'Watching is paused' : 'The supply is not answering';
+    if (!confirm(`Stop the server? ${why}, so this page cannot tell whether any output is on.`)) return;
   } else if (live.length || job) {
     const what = [live.length ? `Output ${live.join(', ')} ${live.length > 1 ? 'are' : 'is'} on` : '',
       job ? 'a ramp or sequence is running' : ''].filter(Boolean).join(' and ');
