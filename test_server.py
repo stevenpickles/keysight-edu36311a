@@ -910,6 +910,19 @@ class Tests(unittest.TestCase):
         self.assertGreater(len(self.fake.log), n)
         self.assertIsNone(app.state()["paused"])
 
+    def test_start_opens_the_page_once_unless_no_browser(self):
+        import server
+        from unittest import mock
+        for argv, calls in ((["--ip", "192.0.2.1", "--port", "0"], 1), (["--ip", "192.0.2.1", "--port", "0", "--no-browser"], 0)):
+            served = []
+            with mock.patch("server.App"), mock.patch("webbrowser.open") as wb,                     mock.patch("server.run", side_effect=lambda s: (served.append(s), s.server_close())):
+                server.main(argv)
+                time.sleep(0.2)  # opened from a thread
+            self.assertEqual(len(served), 1)
+            self.assertEqual(wb.call_count, calls)
+            if calls:
+                self.assertEqual(wb.call_args.args, (f"http://127.0.0.1:{served[0].server_port}/",))
+
     def test_resume_restores_a_locked_front_panel_only(self):
         app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name)); app.sampler.cycle()
         for before, after in (("RWL", "RWL"), ("REM", "LOC"), ("LOC", "LOC")):
