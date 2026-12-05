@@ -48,7 +48,7 @@ cd keysight-edu36311a
 python server.py
 ```
 
-The page opens in your browser once the supply is found: **http://127.0.0.1:8311/** (`--port`
+The page opens in your browser when the server starts (after finding the supply, if it searched): **http://127.0.0.1:8311/** (`--port`
 changes the port). `--no-browser` leaves the browser alone, for a service or a computer with no screen.
 
 With no address given, the server looks for the supply on your local network. It sends one broadcast
@@ -81,7 +81,7 @@ on the network. The server still listens on 127.0.0.1 only. nginx on the same co
 thing other computers reach: it provides HTTPS and passes requests to the server.
 
 > **Anyone who can reach the page controls the supply.** There is no sign-in. A remote user can switch
-> an output on while someone is working on the circuit. Keep it to a trusted network. If you need
+> an output on while someone is working on the circuit, lock every front-panel key, or pause watching. Keep it to a trusted network. If you need
 > more, add nginx basic auth or client certificates.
 
 Start the server with the name people will use, and without a browser:
@@ -105,6 +105,7 @@ server {
     location / {
         proxy_pass http://127.0.0.1:8311;
         proxy_set_header Host $host;   # the real name: never rewrite it to 127.0.0.1
+        proxy_set_header X-Forwarded-For $remote_addr;   # marks requests as coming through the proxy
         proxy_read_timeout 60s;        # nginx's default; ALL OFF can wait out a 10 s turn-off delay
     }
 }
@@ -124,8 +125,10 @@ Wants=network-online.target
 [Service]
 User=bench
 WorkingDirectory=/home/bench/keysight-edu36311a
-ExecStart=/usr/bin/python3 server.py --no-browser --allow-host bench.lan
+# Give the supply's address (--ip) or serial number (--serial): searching fails while it is off.
+ExecStart=/usr/bin/python3 server.py --no-browser --allow-host bench.lan --ip 192.168.1.50
 Restart=on-failure
+RestartSec=10
 
 [Install]
 WantedBy=multi-user.target
@@ -165,8 +168,9 @@ Know these limits:
 - **Using the supply's keypad:** while this page reads the supply, its keys are off (remote mode), and
   even in local mode each reading interrupts typing a value. Click **Pause for front panel** first:
   the keys work and the page stops reading (no alerts, charts or log) until you click Resume watching.
-  If every key was locked before, Resume locks them again. While paused with an output on, the page
-  reminds you every 5 minutes; it never resumes by itself, which would interrupt typing.
+  If every key was locked before, Resume locks them again (stopping the server while paused leaves
+  them unlocked). While paused, the page reminds you every 5 minutes; it never resumes by itself,
+  which would interrupt typing.
 - **Turn-off delays:** with one set, the supply reports an output as off at once but keeps it powered
   until the delay ends. The page shows "Turning off" until then. ALL OFF holds such an output at
   0 V and restores its voltage setting afterwards.

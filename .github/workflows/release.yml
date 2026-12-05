@@ -32,5 +32,9 @@ jobs:
             echo "CHANGELOG.md has no entry for ${TAG#v}"; exit 1
           fi
           cat notes.md
+      - name: Check the version and the date
+        run: |
+          grep -q "^VERSION = \"${TAG#v}\"" server.py || { echo "server.py VERSION is not ${TAG#v}"; exit 1; }
+          if grep -q "^## ${TAG#v} (unreleased)" CHANGELOG.md; then echo "Date the ${TAG#v} entry in CHANGELOG.md"; exit 1; fi
       - name: Create the release
         run: gh release create "$TAG" --verify-tag --title "$TAG" --notes-file notes.md
