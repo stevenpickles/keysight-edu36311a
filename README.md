@@ -102,6 +102,8 @@ Know these limits:
 - **Using the supply's keypad:** while this page reads the supply, its keys are off (remote mode), and
   even in local mode each reading interrupts typing a value. Click **Pause for front panel** first:
   the keys work and the page stops reading (no alerts, charts or log) until you click Resume watching.
+  If every key was locked before, Resume locks them again. While paused with an output on, the page
+  reminds you every 5 minutes; it never resumes by itself, which would interrupt typing.
 - **Turn-off delays:** with one set, the supply reports an output as off at once but keeps it powered
   until the delay ends. The page shows "Turning off" until then. ALL OFF holds such an output at
   0 V and restores its voltage setting afterwards.

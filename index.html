@@ -425,7 +425,8 @@ for (const [id, mode] of [['ploc', 'LOC'], ['prem', 'REM'], ['prwl', 'RWL']])
   $(id).onclick = () => ask(mode === 'RWL', 'Lock every front-panel key? Only this page (or a power cycle) can unlock it.',
     () => call('/api/panel', { mode }), 'Front panel mode changed.');
 $('pause').onclick = () => { if (last) act(() => call('/api/watch', { on: !!last.paused }),
-  r => r.paused ? 'Paused: the front-panel keys work. Resume when you are done.' : 'Watching the supply again.'); };
+  r => r.paused ? 'Paused: the front-panel keys work. Resume when you are done.'
+    : r.warning || 'Watching the supply again.' + (r.panel === 'RWL' ? ' Every front-panel key is locked again, as before.' : '')); };
 // Only on the bench computer itself; the server refuses it from anywhere else too.
 $('serverpanel').hidden = !['127.0.0.1', 'localhost'].includes(location.hostname);
 $('stopserver').onclick = async () => {
@@ -625,7 +626,22 @@ function take(s, force) {
   if (last && s.boot !== last.boot) { seenEvent = null; last = null; }  // server restarted
   if (last && s.seq < last.seq && !force) return false;
   last = s; offline = !!s.paused; linkError = '';  // paused: what the page shows is no longer current
+  remind();
   return true;
+}
+// Paused with an output on: nothing is watching for trips or logging, so remind every 5 minutes
+// (banner and beep). Never resumes by itself: that would interrupt keypad entry.
+let remindMs = 5 * 60e3, remindAt = null;
+function remind() {
+  const on = last.paused ? last.channels.filter(liveNow).map(c => c.ch) : [];
+  if (!on.length) { remindAt = null; return; }
+  remindAt ??= Date.now() + remindMs;
+  if (Date.now() < remindAt) return;
+  remindAt = Date.now() + remindMs;
+  $('alerttext').textContent = `Still paused for the front panel, and output ${on.join(', ')} ${on.length > 1 ? 'were' : 'was'} on `
+    + 'when it was paused: nothing is watching for trips or logging. Click Resume watching when you are done.';
+  $('alert').hidden = false;
+  if ($('sound').checked) beep();
 }
 let lastOk = 0;
 let stopped = false;  // the server was stopped from this page

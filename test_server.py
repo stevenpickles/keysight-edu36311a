@@ -887,6 +887,17 @@ class Tests(unittest.TestCase):
         self.assertGreater(len(self.fake.log), n)
         self.assertIsNone(app.state()["paused"])
 
+    def test_resume_restores_a_locked_front_panel_only(self):
+        app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name)); app.sampler.cycle()
+        for before, after in (("RWL", "RWL"), ("REM", "LOC"), ("LOC", "LOC")):
+            self.fake.panel = before
+            app.post("/api/watch", {"on": False})
+            app.post("/api/watch", {"on": False})  # pressed twice: still remembers the mode from before
+            self.assertEqual(self.fake.panel, "LOC")
+            r = app.post("/api/watch", {"on": True})
+            self.assertEqual((before, self.fake.panel), (before, after))
+            self.assertEqual(r.get("panel"), "RWL" if after == "RWL" else None)
+
     def test_all_off_between_gen_check_and_write_still_wins(self):
         app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name)); app.sampler.cycle()
         seen = app.state()["gen"]

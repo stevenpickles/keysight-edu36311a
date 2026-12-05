@@ -260,9 +260,19 @@ try {
   if (process.argv[2]) { await ev('document.querySelectorAll("details").forEach(d => d.open = true)'); await sleep(1200);
     const s = await cmd('Page.captureScreenshot', { captureBeyondViewport: true }); writeFileSync(process.argv[2], Buffer.from(s.data, 'base64')); }
 
+  // Paused with an output on: a reminder (banner) after the interval, shortened here.
+  await holdOn(1); await until(async () => (await text(`${card(1)} .status`)).includes('ON'));
+  await ev('remindMs = 1500'); await click('#alertok');
+  await until(async () => !(await ev('document.getElementById("pause").disabled'))); await click('#pause');
+  await until(async () => (await text('#pause')) === 'Resume watching');
+  check('no reminder at once', await ev('document.getElementById("alert").hidden'));
+  check('reminder while paused with an output on', /Still paused.*output 1 was on/.test(await until(async () =>
+    !(await ev('document.getElementById("alert").hidden')) && text('#alerttext'), 6000)), await text('#alerttext'));
+  await click('#alertok'); await click('#pause');
+  await until(async () => (await text('#pause')) === 'Pause for front panel');
+
   // Stop server, last: the simulated supply's app ends with it. With an output on, the page offers ALL OFF first.
   check('Stop server shown on this computer', !(await ev('document.getElementById("serverpanel").hidden')));
-  await holdOn(1); await until(async () => (await text(`${card(1)} .status`)).includes('ON'));
   const ds = dialogs.length, exited = new Promise(r => app.once('exit', code => r(code)));
   await click('#stopserver');
   check('Stop server warns that output 1 is on', await until(async () => dialogs.slice(ds).some(d => /Output 1 is on/.test(d))),
