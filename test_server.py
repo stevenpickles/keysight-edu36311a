@@ -472,6 +472,16 @@ class Tests(unittest.TestCase):
             app.set_limits({"ch": 1, "v": 3.0, "i": None, "ovp": True})  # 5.05 V set is above 3.2 V
         self.assertEqual(app.supply.limits.data["1"]["v"], 3.0)
 
+    def test_limit_below_setting_is_saved_and_reported(self):
+        app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name))
+        self.fake.v[0], self.fake.i[0] = 12.0, 0.5
+        r = app.set_limits({"ch": 1, "v": 5.0, "i": 0.2})
+        self.assertEqual(r["limits"]["1"], {"v": 5.0, "i": 0.2})
+        self.assertEqual(r["above"], [{"ch": 1, "k": "v", "set": 12.0, "cap": 5.0},
+                                      {"ch": 1, "k": "i", "set": 0.5, "cap": 0.2}])
+        self.assertEqual((self.fake.v[0], self.fake.i[0]), (12.0, 0.5))  # the supply isn't changed
+        self.assertEqual(app.set_limits({"ch": 1, "v": 20.0, "i": None})["above"], [])
+
     def test_saved_sequence(self):
         app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name))
         app.save_sequence({"name": "boot", "end": "off", "steps": [{"ch": 1, "v": 1.0, "on": True, "wait": 0}]})

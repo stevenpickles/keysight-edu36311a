@@ -196,7 +196,7 @@ function card(ch) {
     <button data-b="apply">Apply</button><button class="hold" data-s="apply"></button><p class="changes" data-f="changes"></p>
     <button data-b="toggle"></button><button class="hold" data-s="on"></button>
     <button data-b="clear" hidden>Clear trip (stays off)</button>
-    <p class="brief">OVP <span data-f="ovp"></span> · OCP <span data-f="ocp"></span><span data-f="trip"></span></p>
+    <p class="brief">OVP <span data-f="ovp"></span> · OCP <span data-f="ocp"></span><span data-f="trip"></span><span class="trip" data-f="capwarn"></span></p>
     <details class="more"><summary>Details</summary>
     <dl><dt>Charge / energy</dt><dd data-f="energy"></dd><dt>Voltage range</dt><dd data-f="vr"></dd>
     <dt>Current range</dt><dd data-f="ir"></dd><dt>Peak power</dt><dd data-f="pw"></dd></dl>
@@ -331,9 +331,26 @@ async function saveCaps(ch, el) {
   if (!c) return;
   const ovp = el.querySelector('[data-capovp]').checked && c.v !== null && c.v !== undefined;
   if (ovp && isLive(ch) && !confirm(`Output ${ch} is on. Change its over-voltage limit now?`)) return;
-  if (await act(() => call('/api/limits', { ch, ...c, ovp, live: ovp && isLive(ch) }),
-      ovp ? `Limits saved; over-voltage limit for output ${ch} set just above.` : `Limits for output ${ch} saved.`)) {
-    el.querySelectorAll('[data-cap]').forEach(clean); render();
+  let fill = [];
+  const saved = ovp ? `Limits saved; over-voltage limit for output ${ch} set just above.` : `Limits for output ${ch} saved.`;
+  if (await act(() => call('/api/limits', { ch, ...c, ovp, live: ovp && isLive(ch) }), r => {
+    const above = r.above || [];
+    if (!above.length) return saved;
+    // Allowed (a limit restricts later changes), but say so plainly. The supply isn't changed.
+    // A value already typed at or below the limit is kept; otherwise the field gets the limit,
+    // rounded down so Apply doesn't refuse it.
+    const typed = a => { const inp = el.querySelector(`[data-set=${a.k}]`);
+      const x = inp.classList.contains('dirty') ? parseValue(inp.value, F[a.k][1]) : null; return x !== null && x <= a.cap + 1e-9; };
+    fill = above.filter(a => !typed(a));
+    const what = above.map(a => `${a.set} ${F[a.k][1]}, above the ${a.cap} ${F[a.k][1]} limit`).join(', and ');
+    return `Output ${ch} is set to ${what} you just saved. Lower it? `
+      + (fill.length ? 'The field now holds the limit: ' : 'What you typed is within it: ')
+      + (isLive(ch) ? 'press and hold “Hold to apply live”.' : 'press Apply.');
+  })) {
+    el.querySelectorAll('[data-cap]').forEach(clean);
+    for (const a of fill) { const inp = el.querySelector(`[data-set=${a.k}]`);
+      put(inp, (Math.floor(a.cap * 1000 + 1e-6) / 1000).toFixed(3)); inp.classList.add('dirty'); }
+    render();
   }
 }
 async function act(fn, done) {
@@ -589,6 +606,10 @@ function render() {
     if (!ocp.classList.contains('dirty')) ocp.checked = c.ocp_on;
     const trip = [c.ovp_trip && 'Over-voltage', c.ocp_trip && 'Over-current'].filter(Boolean).join(', ');
     f('ovp', c.ovp.toFixed(2) + ' V'); f('ocp', c.ocp_on ? 'On' : 'Off'); f('trip', trip ? ` · Tripped: ${trip}` : '');
+    // A limit saved below the present setting: keep saying so until the setting is lowered.
+    const over = ['v', 'i'].filter(k => cap[k] !== null && c[STATE(k)] > cap[k] + 1e-9)
+      .map(k => `${c[STATE(k)]} ${F[k][1]} is above my ${cap[k]} ${F[k][1]} limit`);
+    f('capwarn', over.length ? ' · ' + over.join(', ') : '');
     el.querySelector('[data-b=clear]').hidden = !trip;
     el.querySelector('[data-b=clear]').disabled = busy || offline;
     el.querySelector('[data-f=trip]').classList.toggle('trip', !!trip);

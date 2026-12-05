@@ -105,9 +105,20 @@ class App:
         return self.sequences.save(r.get("name"), {"steps": r["steps"], "end": r["end"]}, r.get("overwrite"))
 
     def set_limits(self, r):
-        """Save a cap; optionally back the voltage cap with the supply's own OVP."""
+        """Save a cap; optionally back the voltage cap with the supply's own OVP.
+
+        A cap below the output's present setting is allowed (it restricts later changes) but reported in
+        "above", so the page can say so. The supply is not changed.
+        """
         ch = channel(r.get("ch"))
         data = self.supply.limits.set(ch, r.get("v"), r.get("i"))
+        cap = data[str(ch)]
+        try:
+            now = self.supply._locked(self.supply._read_status)["channels"][ch - 1]
+            above = [{"ch": ch, "k": k, "set": now[f"set_{k}"], "cap": cap[k]} for k in ("v", "i")
+                     if cap[k] is not None and now[f"set_{k}"] > cap[k] + 1e-9]
+        except (OSError, ValueError):  # no answer, or a garbled one: the limit is saved all the same
+            above = None  # unknown; the card shows it once the supply answers
         if r.get("ovp") is True and r.get("v") is not None:
             if self.supply.ranges is None:
                 raise Refused("Limit saved, but the supply has not been read yet; OVP not set")
@@ -117,7 +128,7 @@ class App:
                 self.supply.apply({ch: {"ovp": ovp}}, r.get("live", False))
             except Refused as e:
                 raise Refused(f"Limit saved, but over-voltage limit not set: {e}")
-        return data
+        return {"limits": data, "above": above}
 
     def post(self, path, r):
         s, p = self.supply, path.removeprefix("/api/")

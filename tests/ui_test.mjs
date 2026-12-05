@@ -108,8 +108,13 @@ try {
 
   // My limits plus over-voltage limit.
   await type('#capv1', '5'); await click(`${card(1)} [data-b=caps]`);
-  check('limit with OVP', /over-voltage limit for output 1 set/.test(await until(async () => /Limits/.test(await msg()) && msg())), await msg());
+  // Output 1 is set to 5.05 V: the limit is saved anyway, and the page says so until the setting is lowered.
+  check('limit below the setting says so', /set to 5.05 V, above the 5 V limit you just saved/.test(await until(async () => /limit/.test(await msg()) && msg())), await msg());
   check('OVP set to 5.25 V', await until(async () => (await text(`${card(1)} [data-f=ovp]`)) === '5.25 V'), await text(`${card(1)} [data-f=ovp]`));
+  check('card warns the setting is above the limit', /5\.05 V is above my 5 V limit/.test(await text(`${card(1)} [data-f=capwarn]`)), await text(`${card(1)} [data-f=capwarn]`));
+  check('voltage field holds the limit', (await ev('document.getElementById("v1").value')) === '5.000' && await ev('document.getElementById("v1").classList.contains("dirty")'));
+  await click(`${card(1)} [data-b=apply]`);
+  check('lowering the setting clears the warning', await until(async () => (await text(`${card(1)} [data-f=capwarn]`)) === ''), await text(`${card(1)} [data-f=capwarn]`));
   await type('#v1', '5.2'); await click(`${card(1)} [data-b=apply]`);
   check('limit refuses 5.2 V', /above your 5 V limit/.test(await until(async () => /limit/.test(await msg()) && msg())), await msg());
 
