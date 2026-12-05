@@ -28,6 +28,19 @@ def energized(c):
     return (c["on"] or c["mode"] in (1, 2)) and not (c["ovp_trip"] or c["ocp_trip"])
 
 
+def mode_name(c):
+    """What an output is doing, for the CSV log."""
+    if c["ovp_trip"]:
+        return "tripped-ovp"
+    if c["ocp_trip"]:
+        return "tripped-ocp"
+    if c["mode"] in (1, 2, 3):
+        return {1: "CC", 2: "CV", 3: "fault"}[c["mode"]]
+    if c["mode"] == 0:  # on but not regulating: waiting out a turn-on delay
+        return "unregulated" if c["on"] else "off"
+    return f"mode{c['mode']}"  # anything else the supply reports, as a number
+
+
 def new_stats():
     return [{"ah": 0.0, "wh": 0.0, "v": None, "i": None, "w": None} for _ in range(3)]
 
@@ -280,7 +293,8 @@ class Sampler(threading.Thread):
                 raise Refused(f"Could not start the log: {e}") from None
             self.log_file, self.log_path, self.log_error = f, path, ""
             csv.writer(self.log_file).writerow(
-                ["time"] + [f"{k}{c}" for c in (1, 2, 3) for k in ("on", "set_v", "set_i", "v", "i")])
+                ["time"] + [f"{k}{c}" for c in (1, 2, 3) for k in ("on", "set_v", "set_i", "v", "i")]
+                + [f"mode{c}" for c in (1, 2, 3)])  # added in 0.2.0, at the end so older readers still work
             return {"file": self.log_path.name}
 
     def stop_log(self):
@@ -299,6 +313,7 @@ class Sampler(threading.Thread):
                 row = [datetime.fromtimestamp(now).isoformat(timespec="milliseconds")]
                 for c in s["channels"]:
                     row += [int(c["on"]), c["set_v"], c["set_i"], c["meas_v"], c["meas_i"]]
+                row += [mode_name(c) for c in s["channels"]]
                 csv.writer(self.log_file).writerow(row)
                 self.log_file.flush()
                 full = self.log_file.tell() > LOG_CAP
