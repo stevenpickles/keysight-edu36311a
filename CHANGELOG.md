@@ -14,6 +14,8 @@
   stops. No banner or sound.
 - CSV log: `mode1` to `mode3` columns, at the end of each row so existing scripts keep working: CV,
   CC, off, tripped-ovp, tripped-ocp or fault.
+- Saving a limit below an output's present setting says so and puts the limit in the field to apply;
+  the card warns until the setting is lowered. The supply isn't changed automatically.
 
 ## 0.1.0 (2026-12-03)
 

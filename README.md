@@ -91,7 +91,9 @@ The page checks every change before sending it, then reads it back:
 Know these limits:
 
 - **Your limits are enforced only by this page.** The front panel and other programs ignore them.
-  The supply's over-voltage limit is the one protection it enforces itself.
+  The supply's over-voltage limit is the one protection it enforces itself. A limit saved below an
+  output's present setting doesn't change the output: the page says so, puts the limit in the field
+  for you to apply, and the card shows a warning until the setting is lowered.
 - **If this PC or the server stops during a ramp or sequence, outputs stay at their last values.**
   The supply has no watchdog this software can use.
 - **A trip stops a ramp or sequence.** If any output trips while one runs, it stops (and turns
