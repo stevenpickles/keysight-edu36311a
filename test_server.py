@@ -823,6 +823,15 @@ class Tests(unittest.TestCase):
         app.post("/api/output", {"ch": 1, "on": True, "gen": app.state()["gen"]})
         self.assertEqual(self.fake.on, [1, 0, 0])
 
+    def test_pause_returns_promptly_with_the_sampler_running(self):
+        s = Sampler(self.s, Path(self.dir.name) / "logs", period=0.3, status_every=0.05)
+        s.start()
+        time.sleep(0.5)
+        t0 = time.monotonic(); s.pause()
+        self.assertLess(time.monotonic() - t0, 3)  # hung on Python 3.12 (unfair locks)
+        n = len(self.fake.log); time.sleep(0.4)
+        self.assertEqual(len(self.fake.log), n)
+
     def test_pause_for_front_panel(self):
         app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name)); app.sampler.cycle()
         app.runner.info = {"running": True, "text": "ramp"}
