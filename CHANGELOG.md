@@ -18,13 +18,12 @@
 - Saving a limit below an output's present setting says so and puts the limit in the field to apply;
   the card warns until the setting is lowered. The supply isn't changed automatically.
 - Resume watching locks the front panel again if every key was locked before the pause. While paused
-  with an output on, a reminder (banner and beep) every 5 minutes.
-- The page opens in the default browser once the server has found the supply; `--no-browser` turns
-  that off.
+  a reminder (banner and beep) every 5 minutes.
+- The page opens in the default browser when the server starts; `--no-browser` turns that off. Not on
+  Linux without a display.
 - Access from other computers through a reverse proxy: `--allow-host NAME` accepts that host name,
   and changes must come from `https://NAME`. The README has an nginx and systemd example. The
   server still listens on 127.0.0.1 only, and Stop server stays local.
-- Each version tag gets a GitHub Release, with its changelog entry as the notes (a workflow).
 
 ## 0.1.0 (2026-12-03)
 

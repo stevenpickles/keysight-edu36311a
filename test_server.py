@@ -750,14 +750,17 @@ class Tests(unittest.TestCase):
         import server
 
         # Through a proxy (an allowed name), or a local Host with the proxy's Origin: refused.
-        for host, origin, status in (("bench.lan", None, 403), ("{local}", "https://bench.lan", 403), ("{local}", None, 200)):
+        for host, origin, status in (("bench.lan", None, 403), ("{local}", "https://bench.lan", 403),
+                                     ("{local}", "proxied", 403), ("{local}", None, 200)):
             h = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
             h.allow_hosts = frozenset({"bench.lan"})
             h.app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name))
             served = threading.Thread(target=h.serve_forever, daemon=True); served.start()
             c = http.client.HTTPConnection("127.0.0.1", h.server_port, timeout=5)
             headers = {"Host": host.format(local=f"127.0.0.1:{h.server_port}"), "Content-Type": "application/json"}
-            if origin:
+            if origin == "proxied":  # a proxy that didn't pass the real Host
+                headers["X-Forwarded-For"] = "192.0.2.7"
+            elif origin:
                 headers["Origin"] = origin
             c.request("POST", "/api/shutdown", "{}", headers)
             self.assertEqual(c.getresponse().status, status); c.close()
@@ -948,13 +951,23 @@ class Tests(unittest.TestCase):
         from unittest import mock
         for argv, calls in ((["--ip", "192.0.2.1", "--port", "0"], 1), (["--ip", "192.0.2.1", "--port", "0", "--no-browser"], 0)):
             served = []
-            with mock.patch("server.App"), mock.patch("webbrowser.open") as wb,                     mock.patch("server.run", side_effect=lambda s: (served.append(s), s.server_close())):
+            with mock.patch.dict("os.environ", {"DISPLAY": ":0"}), mock.patch("server.App"), \
+                    mock.patch("webbrowser.open") as wb, \
+                    mock.patch("server.run", side_effect=lambda s: (served.append(s), s.server_close())):
                 server.main(argv)
                 time.sleep(0.2)  # opened from a thread
             self.assertEqual(len(served), 1)
             self.assertEqual(wb.call_count, calls)
             if calls:
                 self.assertEqual(wb.call_args.args, (f"http://127.0.0.1:{served[0].server_port}/",))
+
+    def test_no_browser_on_linux_without_a_display(self):
+        import server
+        from unittest import mock
+        with mock.patch("sys.platform", "linux"), mock.patch.dict("os.environ", clear=True), \
+                mock.patch("webbrowser.open") as wb:
+            server.open_page("http://127.0.0.1:8311/"); time.sleep(0.2)
+        self.assertEqual(wb.call_count, 0)
 
     def test_resume_restores_a_locked_front_panel_only(self):
         app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name)); app.sampler.cycle()

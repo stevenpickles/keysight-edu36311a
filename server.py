@@ -7,6 +7,7 @@ import json
 import math
 import os
 import signal
+import sys
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -87,7 +88,7 @@ class App:
             if before == "RWL":  # every key was locked before; REM and LOC are left as they are
                 try:
                     result.update(self.supply.set_panel("RWL"))
-                except (Refused, OSError) as e:
+                except (Refused, OSError, ValueError) as e:  # ValueError: a garbled reply
                     result["warning"] = f"Watching again, but the front panel was not locked again: {e}"
             return self.fresh(result)
         if on is not False:
@@ -203,9 +204,13 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _local(self):
-        """Asked for by 127.0.0.1 or localhost with this port: a proxy's $host never carries a port."""
+        """Asked for on this computer: 127.0.0.1 or localhost with this port (a proxy's $host never
+        carries a port), a local or no Origin, and no sign of a proxy in between."""
         port = self.server.server_port
-        return self.headers.get("Host") in (f"127.0.0.1:{port}", f"localhost:{port}")             and self.headers.get("Origin") in (None, f"http://127.0.0.1:{port}", f"http://localhost:{port}")
+        if any(self.headers.get(h) for h in ("X-Forwarded-For", "X-Real-IP", "Forwarded", "Via")):
+            return False  # a proxy that didn't pass the real Host must not make remote requests local
+        return self.headers.get("Host") in (f"127.0.0.1:{port}", f"localhost:{port}") \
+            and self.headers.get("Origin") in (None, f"http://127.0.0.1:{port}", f"http://localhost:{port}")
 
     def _allowed(self, name):
         """A name from --allow-host (a reverse proxy's), with or without a port."""
@@ -300,11 +305,15 @@ class Handler(BaseHTTPRequestHandler):
 
 def open_page(url):
     """Open the page in the default browser, without holding up the server; failing is fine."""
+    if sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return  # no screen (an SSH session on a bench computer): webbrowser would start lynx or w3m here
+
     def go():
         try:
-            webbrowser.open(url)
+            if not webbrowser.open(url):
+                print(f"No browser found: open {url}", flush=True)
         except Exception as e:
-            print("Could not open a browser:", e, flush=True)
+            print(f"Could not open a browser ({e}): open {url}", flush=True)
     threading.Thread(target=go, daemon=True).start()
 
 

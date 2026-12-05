@@ -641,13 +641,15 @@ function take(s, force) {
 // (banner and beep). Never resumes by itself: that would interrupt keypad entry.
 let remindMs = 5 * 60e3, remindAt = null;
 function remind() {
-  const on = last.paused ? last.channels.filter(liveNow).map(c => c.ch) : [];
-  if (!on.length) { remindAt = null; return; }
+  // Whenever paused: an output may have been switched on at the front panel since.
+  if (!last.paused) { remindAt = null; return; }
+  const on = last.channels.filter(liveNow).map(c => c.ch);
   remindAt ??= Date.now() + remindMs;
   if (Date.now() < remindAt) return;
   remindAt = Date.now() + remindMs;
-  $('alerttext').textContent = `Still paused for the front panel, and output ${on.join(', ')} ${on.length > 1 ? 'were' : 'was'} on `
-    + 'when it was paused: nothing is watching for trips or logging. Click Resume watching when you are done.';
+  $('alerttext').textContent = (on.length ? `Still paused for the front panel, and output ${on.join(', ')} ${on.length > 1 ? 'were' : 'was'} on `
+    + 'when it was paused' : 'Still paused for the front panel (an output may have been switched on there since)')
+    + ': nothing is watching for trips or logging. Click Resume watching when you are done.';
   $('alert').hidden = false;
   if ($('sound').checked) beep();
 }
