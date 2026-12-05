@@ -43,9 +43,15 @@ const card = n => `#channels > :nth-child(${n})`;
 const rect = sel => ev(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect();
   return { x: r.x, y: r.y, w: r.width, h: r.height }; })()`);
 // Press and hold a button for `ms`, with the mouse or a finger, then let go.
+const holdLog = [];
 async function hold(sel, ms = 1300, touch = false) {
-  await ev(`document.querySelector(${JSON.stringify(sel)}).scrollIntoView({ block: 'center' })`);
+  const q = JSON.stringify(sel), dis = () => ev(`document.querySelector(${q}).disabled`);
+  // A press on a disabled button (the page busy with the last action) does nothing: wait until it can act.
+  const waited = await dis() && !(await until(async () => !(await dis()), 5000));
+  await ev(`document.querySelector(${q}).scrollIntoView({ block: 'center' })`);
   const r = await rect(sel), x = r.x + r.w / 2, y = r.y + r.h / 2;
+  const flips = []; let stop = false;
+  const watch = (async () => { while (!stop) { if (await dis()) flips.push(Date.now()); await sleep(50); } })();
   if (touch) {
     await cmd('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
     await sleep(ms);
@@ -55,6 +61,8 @@ async function hold(sel, ms = 1300, touch = false) {
     await sleep(ms);
     await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 });
   }
+  stop = true; await watch;
+  holdLog.push({ sel, stillDisabled: waited, disabledDuring: flips.length });
 }
 // Mouse down only (no release), and the release on its own.
 async function mouseAt(sel, type) { await ev(`document.querySelector(${JSON.stringify(sel)}).scrollIntoView({ block: "center" })`); const r = await rect(sel);
@@ -115,6 +123,8 @@ try {
   check('voltage field holds the limit', (await ev('document.getElementById("v1").value')) === '5.000' && await ev('document.getElementById("v1").classList.contains("dirty")'));
   await click(`${card(1)} [data-b=apply]`);
   check('lowering the setting clears the warning', await until(async () => (await text(`${card(1)} [data-f=capwarn]`)) === ''), await text(`${card(1)} [data-f=capwarn]`));
+  // That Apply must finish (the button is disabled while busy) before the next one, or the click is lost.
+  await until(async () => /read back/.test(await msg()) && !(await ev('busy')));
   await type('#v1', '5.2'); await click(`${card(1)} [data-b=apply]`);
   check('limit refuses 5.2 V', /above your 5 V limit/.test(await until(async () => /limit/.test(await msg()) && msg())), await msg());
 
@@ -217,6 +227,7 @@ try {
   await holdApply(1);
   check('holding applies live', await until(async () => /read back/.test(await msg())) && dialogs.length === before, await msg());
   await type('#v1', '3.6');
+  await until(async () => !(await ev(`document.querySelector('${card(1)} [data-s=apply]').disabled`)), 5000);
   await ev(`document.querySelector('${card(1)} [data-s=apply]').focus()`);
   await cmd('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
   await sleep(1100);
@@ -282,5 +293,6 @@ try {
   check('no script errors', errors.length === 0, JSON.stringify(errors));
 } catch (e) { check('test run', false, e.stack); }
 finally { ws.close(); edge.kill(); app.kill(); }
+if (failed) console.log('holds on a disabled button: ' + JSON.stringify(holdLog.filter(h => h.stillDisabled || h.disabledDuring)));
 console.log(failed ? `${failed} FAILED` : 'ALL PASSED');
 process.exit(failed ? 1 : 0);
