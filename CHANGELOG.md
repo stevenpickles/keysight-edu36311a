@@ -6,9 +6,10 @@
   within about 0.2 s, even during a step's wait, and honours its "then all off". Its status names
   the output and the protection. A job can't start while an output is tripped.
 - Stop server, at the bottom of the page: asks first, and offers ALL OFF when an output is on. Only
-  on the computer running the server. Ctrl+C, SIGTERM, Ctrl+Break and closing the console window on
-  Windows now all stop it the same clean way: a job's "then all off" runs, the log and the connection
-  are closed.
+  on the computer running the server. Ctrl+C, SIGTERM, Ctrl+Break, closing the terminal (SIGHUP)
+  and closing the console window on Windows now all stop it the same clean way: a job's "then all
+  off" runs, the log and the connection are closed.
+- Fixed: Pause for front panel could wait for ever on Python 3.12, whose locks aren't fair.
 - The alerts list shows "Output N turned on" and "Output N turned off" whenever an output changes,
   from the page, the front panel or a job. A turn-off with a delay is listed when the output actually
   stops. No banner or sound.
