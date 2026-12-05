@@ -429,6 +429,10 @@ class Tests(unittest.TestCase):
         self.assertEqual(rows[0][16:], ["mode1", "mode2", "mode3"])
         self.assertEqual(rows[1][16:], ["CV", "CC", "off"])
         self.assertEqual((rows[-1][1], rows[-1][16:]), ("1", ["tripped-ocp", "CV", "off"]))
+        from runner import mode_name
+        base = {"ovp_trip": False, "ocp_trip": False}
+        self.assertEqual([mode_name({**base, "on": on, "mode": m}) for on, m in ((True, 0), (False, 0), (True, 4))],
+                         ["unregulated", "off", "mode4"])
 
     def test_panel(self):
         self.assertEqual(self.s.state()["panel"], "REM")

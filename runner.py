@@ -34,7 +34,11 @@ def mode_name(c):
         return "tripped-ovp"
     if c["ocp_trip"]:
         return "tripped-ocp"
-    return {1: "CC", 2: "CV", 3: "fault"}.get(c["mode"], "off")
+    if c["mode"] in (1, 2, 3):
+        return {1: "CC", 2: "CV", 3: "fault"}[c["mode"]]
+    if c["mode"] == 0:  # on but not regulating: waiting out a turn-on delay
+        return "unregulated" if c["on"] else "off"
+    return f"mode{c['mode']}"  # anything else the supply reports, as a number
 
 
 def new_stats():
