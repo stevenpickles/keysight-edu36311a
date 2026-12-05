@@ -429,6 +429,10 @@ class Tests(unittest.TestCase):
         self.assertEqual(rows[0][16:], ["mode1", "mode2", "mode3"])
         self.assertEqual(rows[1][16:], ["CV", "CC", "off"])
         self.assertEqual((rows[-1][1], rows[-1][16:]), ("1", ["tripped-ocp", "CV", "off"]))
+        from runner import mode_name
+        base = {"ovp_trip": False, "ocp_trip": False}
+        self.assertEqual([mode_name({**base, "on": on, "mode": m}) for on, m in ((True, 0), (False, 0), (True, 4))],
+                         ["unregulated", "off", "mode4"])
 
     def test_panel(self):
         self.assertEqual(self.s.state()["panel"], "REM")
@@ -659,6 +663,16 @@ class Tests(unittest.TestCase):
                          [(1, "info", "Output 1 turned on"), (3, "info", "Output 1 turned off"),
                           (3.5, "info", "Output 1 turned on")])
         self.assertEqual([e["kind"] for e in s.events].count("trip"), 1)
+
+    def test_on_off_entries_dont_hide_back_in_cv(self):
+        s = self.sampler()
+        def st(t, on, mode):
+            return {"t": t, "channels": [{"ch": 1, "on": on, "mode": mode, "ovp_trip": False, "ocp_trip": False}]}
+        seq = [st(100, False, 0), st(100.1, True, 1), st(101.0, True, 1), st(101.5, True, 1), st(103.0, True, 2)]
+        for p, c in zip(seq, seq[1:]):  # on into an overload, CC alert, overload removed at 3 s
+            s._events(p, c)
+        self.assertEqual([e["text"] for e in s.events], ["Output 1 turned on", "Output 1 is at its current limit (CC)",
+                                                          "Output 1 is back in CV"])
 
     def test_cc_alert_needs_one_second(self):
         s = self.sampler()
@@ -893,6 +907,15 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.fake.on, [0, 0, 0])
         app.post("/api/output", {"ch": 1, "on": True, "gen": app.state()["gen"]})
         self.assertEqual(self.fake.on, [1, 0, 0])
+
+    def test_pause_returns_promptly_with_the_sampler_running(self):
+        s = Sampler(self.s, Path(self.dir.name) / "logs", period=0.3, status_every=0.05)
+        s.start()
+        time.sleep(0.5)
+        t0 = time.monotonic(); s.pause()
+        self.assertLess(time.monotonic() - t0, 3)  # hung on Python 3.12 (unfair locks)
+        n = len(self.fake.log); time.sleep(0.4)
+        self.assertEqual(len(self.fake.log), n)
 
     def test_pause_for_front_panel(self):
         app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name)); app.sampler.cycle()
