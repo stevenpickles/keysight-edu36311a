@@ -1,11 +1,12 @@
 ---
 title: "CSV log: record CV/CC and trips"
-status: "backlog"
-rank: 50
+status: "review"
+rank: 30
 tags: ["enhancement", "gh:20", "v0.2.0"]
 blocked_by: []
+assignee: "claude"
 created_at: "2026-12-04T15:53:15Z"
-updated_at: "2026-12-04T15:53:15Z"
+updated_at: "2026-12-05T15:29:00Z"
 ---
 ## Requirements
 
@@ -21,5 +22,8 @@ An unattended log should show it.
 - README Limitations / CSV description updated.
 
 ## Acceptance
-- [ ] Unit test: header has the new columns at the end; rows show CV, CC and a trip from the fake supply.
-- [ ] Existing log tests pass unchanged apart from the added columns.
+- [x] Unit test: header has the new columns at the end; rows show CV, CC and a trip from the fake supply.
+- [x] Existing log tests pass unchanged apart from the added columns.
+
+## [claude] 2026-12-05 15:28 UTC
+Built on feature/20/csv-mode, stacked on #22. mode_name() in runner.py; README CSV line lists the columns. Log rows are ~15 bytes longer.
