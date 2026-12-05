@@ -203,15 +203,33 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _local(self):
+        """Asked for by 127.0.0.1 or localhost with this port: a proxy's $host never carries a port."""
         port = self.server.server_port
-        return self.headers.get("Host") in (f"127.0.0.1:{port}", f"localhost:{port}")
+        return self.headers.get("Host") in (f"127.0.0.1:{port}", f"localhost:{port}")             and self.headers.get("Origin") in (None, f"http://127.0.0.1:{port}", f"http://localhost:{port}")
+
+    def _allowed(self, name):
+        """A name from --allow-host (a reverse proxy's), with or without a port."""
+        host, _, port = (name or "").lower().partition(":")
+        return host in getattr(self.server, "allow_hosts", ()) and (not port or port.isdigit())
 
     def _host_ok(self):
         # Blocks DNS rebinding: other sites must not reach the supply.
         port = self.server.server_port
-        if self.headers.get("Host") in (f"127.0.0.1:{port}", f"localhost:{port}"):
+        host = self.headers.get("Host")
+        if host in (f"127.0.0.1:{port}", f"localhost:{port}") or self._allowed(host):
             return True
         self._send(403, {"error": "forbidden host"})
+        return False
+
+    def _origin_ok(self):
+        """A browser's POST must come from this page: locally, or over HTTPS through an allowed name."""
+        origin, port = self.headers.get("Origin"), self.server.server_port
+        if origin is None or origin in (f"http://127.0.0.1:{port}", f"http://localhost:{port}"):
+            return True
+        scheme, _, rest = origin.partition("://")
+        if scheme == "https" and self._allowed(rest):
+            return True
+        self._send(403, {"error": "forbidden origin"})
         return False
 
     def _answer(self, fn):
@@ -243,7 +261,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "not found"})
 
     def do_POST(self):
-        if not self._host_ok():
+        if not self._host_ok() or not self._origin_ok():
             return
         # A JSON content type forces a CORS preflight, which this server never
         # grants, so other websites cannot control the supply.
@@ -297,6 +315,9 @@ def main(argv=None):
     ap.add_argument("--serial", default=os.environ.get("EDU36311A_SERIAL"),
                     help="only use the supply with this serial number (or set EDU36311A_SERIAL)")
     ap.add_argument("--port", type=int, default=8311, help="local port for the page (default 8311)")
+    ap.add_argument("--allow-host", action="append", default=[], metavar="NAME",
+                    help="also accept this host name, from a reverse proxy on this computer (repeatable); "
+                         "the server still listens on 127.0.0.1 only. See README: Running on a bench computer")
     ap.add_argument("--no-browser", action="store_true",
                     help="don't open the page in the browser (for a service, or a computer with no screen)")
     ap.add_argument("--version", action="version", version=VERSION)
@@ -312,7 +333,12 @@ def main(argv=None):
             ap.error("several EDU36311A supplies answered; choose one with --serial or --ip")
         args.ip = found[0][0]
         print(f"Found {found[0][1]} at {args.ip}", flush=True)
+    names = [n.strip().lower() for n in args.allow_host]
+    for n in names:
+        if not n or any(c in n for c in "/:@ ") or n in ("127.0.0.1", "localhost"):
+            ap.error(f"--allow-host takes a bare host name such as bench.lan, not {n!r}")
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    server.allow_hosts = frozenset(names)
     server.app = App(args.ip)
     server.app.supply.serial = args.serial
     server.app.supply.finder = lambda serial: next(((ip, discover.SCPI_PORT) for ip, _ in discover.find(serial)), None)
@@ -320,6 +346,8 @@ def main(argv=None):
     url = f"http://127.0.0.1:{server.server_port}/"
     print(f"EDU36311A UI v{VERSION}: {url} for the supply at {args.ip}"
           "  (Ctrl+C, or Stop server on the page, to stop)", flush=True)
+    if names:
+        print("Also accepting, through a reverse proxy: " + ", ".join(f"https://{n}/" for n in names), flush=True)
     if not args.no_browser:
         open_page(url)  # already listening, so the page loads even before serving starts
     run(server)

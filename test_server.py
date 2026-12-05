@@ -749,19 +749,52 @@ class Tests(unittest.TestCase):
         from http.server import ThreadingHTTPServer
         import server
 
-        class Remote(server.Handler):  # as if a proxy had let in another host name (#18)
-            def _host_ok(self): return True
-        for handler, host, status in ((Remote, "bench.lan", 403), (server.Handler, "127.0.0.1", 200)):
-            h = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        # Through a proxy (an allowed name), or a local Host with the proxy's Origin: refused.
+        for host, origin, status in (("bench.lan", None, 403), ("{local}", "https://bench.lan", 403), ("{local}", None, 200)):
+            h = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+            h.allow_hosts = frozenset({"bench.lan"})
             h.app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name))
             served = threading.Thread(target=h.serve_forever, daemon=True); served.start()
             c = http.client.HTTPConnection("127.0.0.1", h.server_port, timeout=5)
-            c.request("POST", "/api/shutdown", "{}", {"Host": f"{host}:{h.server_port}", "Content-Type": "application/json"})
+            headers = {"Host": host.format(local=f"127.0.0.1:{h.server_port}"), "Content-Type": "application/json"}
+            if origin:
+                headers["Origin"] = origin
+            c.request("POST", "/api/shutdown", "{}", headers)
             self.assertEqual(c.getresponse().status, status); c.close()
             served.join(3)
             self.assertEqual(served.is_alive(), status == 403)  # serving stops only after an allowed request
             if served.is_alive(): h.shutdown()
             h.server_close()
+
+    def test_http_allowed_hosts_and_origins(self):
+        from http.server import ThreadingHTTPServer
+        import server
+        h = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        h.app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name))
+        threading.Thread(target=h.serve_forever, daemon=True).start()
+        port = h.server_port
+
+        def ask(method, host, origin=None):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            headers = {"Host": host, "Content-Type": "application/json"}
+            if origin:
+                headers["Origin"] = origin
+            c.request(method, "/" if method == "GET" else "/api/watch", '{"on": true}' if method == "POST" else None, headers)
+            status = c.getresponse().status; c.close()
+            return status
+        try:
+            self.assertEqual(ask("GET", "bench.lan"), 403)  # default: 127.0.0.1 and localhost only
+            self.assertEqual(ask("GET", f"127.0.0.1:{port}"), 200)
+            h.allow_hosts = frozenset({"bench.lan"})
+            for host, status in (("bench.lan", 200), ("BENCH.lan:443", 200), ("other.lan", 403),
+                                 ("bench.lan.evil.example", 403), (f"localhost:{port}", 200)):
+                self.assertEqual(ask("GET", host), status, host)
+            for origin, status in ((None, 200), ("https://bench.lan", 200), ("https://bench.lan:8443", 200),
+                                   ("http://bench.lan", 403), ("https://evil.example", 403), ("null", 403),
+                                   (f"http://127.0.0.1:{port}", 200), (f"http://127.0.0.1:{port + 1}", 403)):
+                self.assertEqual(ask("POST", "bench.lan", origin), status, origin)
+        finally:
+            h.shutdown(); h.server_close()
 
     def run_fake_app(self, **kw):
         import subprocess, sys

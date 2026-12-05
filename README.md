@@ -74,6 +74,66 @@ CSV log is closed. Outputs that are on otherwise stay on; the supply has no watc
 Your limits, presets and sequences are saved next to `server.py` in `limits.json`, `presets.json`
 and `sequences.json`, and CSV logs in `logs/`.
 
+## Running on a bench computer
+
+A small computer next to the supply, such as a Raspberry Pi, can run the server for people elsewhere
+on the network. The server still listens on 127.0.0.1 only. nginx on the same computer is the only
+thing other computers reach: it provides HTTPS and passes requests to the server.
+
+> **Anyone who can reach the page controls the supply.** There is no sign-in. A remote user can switch
+> an output on while someone is working on the circuit. Keep it to a trusted network. If you need
+> more, add nginx basic auth or client certificates.
+
+Start the server with the name people will use, and without a browser:
+
+```
+python server.py --no-browser --allow-host bench.lan
+```
+
+`--allow-host` can be repeated. Requests for any other name are refused (this blocks DNS
+rebinding), and a change from the page must come from `https://` plus one of those names.
+
+An nginx server block (certificate paths are examples):
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name bench.lan;
+    ssl_certificate     /etc/ssl/bench.lan.crt;
+    ssl_certificate_key /etc/ssl/bench.lan.key;
+
+    location / {
+        proxy_pass http://127.0.0.1:8311;
+        proxy_set_header Host $host;   # the real name: never rewrite it to 127.0.0.1
+        proxy_read_timeout 60s;        # nginx's default; ALL OFF can wait out a 10 s turn-off delay
+    }
+}
+```
+
+Use `$host`, not `$http_host`, and don't set Host to 127.0.0.1: the server tells local and remote
+requests apart by it. **Stop server** works only on the bench computer itself.
+
+A systemd service so it starts with the computer (`/etc/systemd/system/edu36311a.service`):
+
+```ini
+[Unit]
+Description=EDU36311A web UI
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=bench
+WorkingDirectory=/home/bench/keysight-edu36311a
+ExecStart=/usr/bin/python3 server.py --no-browser --allow-host bench.lan
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Then `sudo systemctl enable --now edu36311a`. `systemctl stop` sends SIGTERM, which stops the server
+cleanly. Everyone sees the same page: outputs turned on or off by anyone appear in the alerts list.
+
 ## Safety
 
 The page checks every change before sending it, then reads it back:
@@ -87,7 +147,9 @@ The page checks every change before sending it, then reads it back:
   connection, then checks the outputs really dropped. Anything sent before ALL OFF, by you or a
   running ramp or sequence, can no longer take effect after it.
 - If the supply stops answering, the page says so, dims its readings and disables its buttons.
-- Only this PC can open the page, and other websites can't control it or embed it.
+- Only this PC can open the page, unless you set up a reverse proxy for other computers (see
+  [Running on a bench computer](#running-on-a-bench-computer)). Other websites can't control it or
+  embed it.
 
 Know these limits:
 
