@@ -63,8 +63,11 @@ The server remembers the serial number of the supply it first connects to and ne
 different one at that address. If the supply stops answering at its address, for example after a new
 DHCP lease, the server searches for that serial again (at most every 30 s) and reconnects.
 
-Stop it with Ctrl+C. If a ramp or sequence was set to end with all outputs off, that happens before
-the server exits.
+Stop it with **Stop server** at the bottom of the page (only on the computer running it), or with
+Ctrl+C. If an output is on, the page offers to turn everything off first. The server also stops
+cleanly when it gets SIGTERM (a service manager), when its terminal is closed, or, on Windows, when
+its console window is closed: a ramp or sequence set to end with all outputs off does so, and the
+CSV log is closed. Outputs that are on otherwise stay on; the supply has no watchdog.
 
 Your limits, presets and sequences are saved next to `server.py` in `limits.json`, `presets.json`
 and `sequences.json`, and CSV logs in `logs/`.

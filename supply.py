@@ -163,6 +163,15 @@ class Supply:
         self.on_snapshot = lambda status, slow, volts=None: None  # set by the sampler
 
     # -- link ---------------------------------------------------------------
+    def close(self):
+        """Close the connection for good (the server is stopping); waits for an operation in progress."""
+        got = self.lock.acquire(timeout=4 * self.timeout)
+        try:
+            self._close()
+        finally:
+            if got:
+                self.lock.release()
+
     def _close(self):
         if self.sock:
             self.sock.close()

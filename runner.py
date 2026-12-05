@@ -57,12 +57,13 @@ class Sampler(threading.Thread):
         self.watch_until = {}  # output -> time: keep measuring it after it turns off
         self.on_since, self.cc_since, self.cc_told = {}, {}, set()
         self.paused_at = None  # when watching was paused (each query interrupts keypad entry on the supply)
+        self.pausing = False   # a pause is waiting for the cycle in progress to end
         supply.on_snapshot = self.publish_write
 
     def run(self):
         while True:
-            if self.paused_at is not None:
-                time.sleep(0.2)
+            if self.paused_at is not None or self.pausing:
+                time.sleep(0.05)
                 continue
             try:
                 self.cycle()
@@ -109,7 +110,7 @@ class Sampler(threading.Thread):
                 self.step("status")
                 i = self.step("i", chans)
                 self._pair(before, v, i, self.step("status"))
-            while time.monotonic() - start < self.period:
+            while time.monotonic() - start < self.period and not self.pausing:
                 time.sleep(self.status_every)
                 self.step("status")
 
@@ -204,9 +205,15 @@ class Sampler(threading.Thread):
 
     def pause(self):
         """Stop querying the supply until resume(). Writes from the page still work."""
-        with self.lock:  # a cycle in progress finishes first
-            if self.paused_at is None:
-                self.paused_at = time.time()
+        # Ask the loop to stop first: it retakes the lock at once after a cycle, and Python 3.12's
+        # locks aren't fair, so waiting for the lock alone could wait forever.
+        self.pausing = True
+        try:
+            with self.lock:  # a cycle in progress finishes first
+                if self.paused_at is None:
+                    self.paused_at = time.time()
+        finally:
+            self.pausing = False
         return {"paused": self.paused_at}
 
     def resume(self):

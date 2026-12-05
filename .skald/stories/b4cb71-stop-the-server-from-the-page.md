@@ -1,11 +1,12 @@
 ---
 title: "Stop the server from the page"
-status: "ready"
+status: "review"
 rank: 10
 tags: ["enhancement", "gh:13", "v0.2.0"]
 blocked_by: []
+assignee: "claude"
 created_at: "2026-12-04T15:11:08Z"
-updated_at: "2026-12-04T15:53:48Z"
+updated_at: "2026-12-04T16:56:26Z"
 ---
 ## Requirements
 
@@ -26,8 +27,11 @@ GitHub issue #13. Today the server runs until Ctrl+C, so it's easy to leave it r
 
 ## Acceptance
 
-- [ ] Unit test: the shutdown function stops a job with "then all off" (outputs off), closes the log and the connection, and stops the HTTP server.
-- [ ] Unit test: `/api/shutdown` with a Host other than 127.0.0.1/localhost is refused.
+- [x] Unit test: the shutdown function stops a job with "then all off" (outputs off), closes the log and the connection, and stops the HTTP server.
+- [x] Unit test: `/api/shutdown` with a Host other than 127.0.0.1/localhost is refused.
 - [ ] SIGTERM on Linux (CI) and console close on Windows run the same shutdown (checked by hand on Windows).
-- [ ] Browser test: the confirmation and the stopped message (run last).
+- [x] Browser test: the confirmation and the stopped message (run last).
 - [ ] Real supply: stop with outputs off; with one on, the confirmation warns.
+
+## [claude] 2026-12-04 16:52 UTC · decision
+One App.close() (idempotent, any thread) used by server.run() for Ctrl+C, SIGTERM, SIGBREAK, Stop server, and by a Windows SetConsoleCtrlHandler for console close/log-off/shutdown. /api/shutdown answers before shutting down, only when Host is 127.0.0.1/localhost. SIGTERM test runs on Ubuntu CI (skipped on Windows). Left: console close on Windows and the real-supply check, by hand.

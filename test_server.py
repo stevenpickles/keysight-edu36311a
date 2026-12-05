@@ -677,6 +677,86 @@ class Tests(unittest.TestCase):
         finally:
             h.shutdown(); h.server_close()
 
+    def test_close_ends_job_with_all_off_and_closes_log_and_connection(self):
+        app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name)); app.sampler.cycle()
+        app.sampler.start_log()
+        self.fake.on[0] = 1
+        app.post("/api/job/start", {"kind": "sequence", "live": True, "end": "off",
+                                    "steps": [{"ch": 2, "on": True, "wait": 30}]})
+        time.sleep(.3)
+        app.close()
+        self.assertFalse(app.runner.info["running"])
+        self.assertEqual(self.fake.on, [0, 0, 0])  # the job's "then all off"
+        self.assertIsNone(app.sampler.log_file)
+        self.assertIsNone(app.supply.sock)
+        n = len(self.fake.log)
+        app.sampler.cycle(); app.close()  # no more reading, and a second close does nothing
+        self.assertEqual(len(self.fake.log), n)
+
+    def test_http_shutdown_only_from_this_computer(self):
+        from http.server import ThreadingHTTPServer
+        import server
+
+        class Remote(server.Handler):  # as if a proxy had let in another host name (#18)
+            def _host_ok(self): return True
+        for handler, host, status in ((Remote, "bench.lan", 403), (server.Handler, "127.0.0.1", 200)):
+            h = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+            h.app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name))
+            served = threading.Thread(target=h.serve_forever, daemon=True); served.start()
+            c = http.client.HTTPConnection("127.0.0.1", h.server_port, timeout=5)
+            c.request("POST", "/api/shutdown", "{}", {"Host": f"{host}:{h.server_port}", "Content-Type": "application/json"})
+            self.assertEqual(c.getresponse().status, status); c.close()
+            served.join(3)
+            self.assertEqual(served.is_alive(), status == 403)  # serving stops only after an allowed request
+            if served.is_alive(): h.shutdown()
+            h.server_close()
+
+    def run_fake_app(self, **kw):
+        import subprocess, sys
+        ports = []
+        for _ in range(2):
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0)); ports.append(s.getsockname()[1])
+        p = subprocess.Popen([sys.executable, str(Path(__file__).parent / "tests" / "fake_app.py"), *map(str, ports)],
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, **kw)
+        self.assertEqual(p.stdout.readline().strip(), "ready")
+        return p, ports[0]
+
+    def test_process_stops_cleanly_on_shutdown_request(self):
+        p, port = self.run_fake_app()
+        try:
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            c.request("POST", "/api/shutdown", "{}", {"Host": f"127.0.0.1:{port}", "Content-Type": "application/json"})
+            self.assertEqual(c.getresponse().status, 200); c.close()
+            out, _ = p.communicate(timeout=15)
+            self.assertEqual(p.returncode, 0)
+            self.assertIn("Server stopped.", out)
+        finally:
+            p.kill()
+
+    @unittest.skipIf(__import__("os").name == "nt", "Windows has no SIGTERM to catch; console close is checked by hand")
+    def test_process_stops_cleanly_on_sigterm(self):
+        p, _ = self.run_fake_app()
+        try:
+            p.terminate()  # SIGTERM
+            out, _ = p.communicate(timeout=15)
+            self.assertEqual(p.returncode, 0)
+            self.assertIn("Server stopped.", out)
+        finally:
+            p.kill()
+
+    @unittest.skipUnless(__import__("os").name == "nt", "Ctrl+Break is Windows only")
+    def test_process_stops_cleanly_on_ctrl_break(self):
+        import signal, subprocess
+        p, _ = self.run_fake_app(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+        try:
+            p.send_signal(signal.CTRL_BREAK_EVENT)
+            out, _ = p.communicate(timeout=15)
+            self.assertEqual(p.returncode, 0)
+            self.assertIn("Server stopped.", out)
+        finally:
+            p.kill()
+
     def test_output_regulating_after_off_counts_as_live(self):
         s = Sampler(self.s, Path(self.dir.name) / "logs", period=0, status_every=0)
         s.cycle()  # measures everything once; after this only live outputs
@@ -742,6 +822,15 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.fake.on, [0, 0, 0])
         app.post("/api/output", {"ch": 1, "on": True, "gen": app.state()["gen"]})
         self.assertEqual(self.fake.on, [1, 0, 0])
+
+    def test_pause_returns_promptly_with_the_sampler_running(self):
+        s = Sampler(self.s, Path(self.dir.name) / "logs", period=0.3, status_every=0.05)
+        s.start()
+        time.sleep(0.5)
+        t0 = time.monotonic(); s.pause()
+        self.assertLess(time.monotonic() - t0, 3)  # hung on Python 3.12 (unfair locks)
+        n = len(self.fake.log); time.sleep(0.4)
+        self.assertEqual(len(self.fake.log), n)
 
     def test_pause_for_front_panel(self):
         app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name)); app.sampler.cycle()

@@ -143,6 +143,10 @@
   <p>Front panel mode stays in effect while this page runs. If every key is locked and this page stops, use Remote here, or power-cycle the supply.</p>
   <div class="tools"><button id="track"></button><button id="beep"></button></div>
   <p>Tracking makes outputs 2 and 3 follow each other's voltage. Turning it on sets output 3 to output 2's voltage, and both must be off.</p></details>
+<details class="panel" id="serverpanel" hidden><summary>Server</summary>
+  <p>Stops the program behind this page, on this computer. The supply keeps whatever outputs are on: it has no watchdog.
+  To use the page again, start the server again (<code>python server.py</code>) and reload.</p>
+  <div class="tools"><button id="stopserver">Stop server</button></div></details>
 <script>
 const $ = id => document.getElementById(id), root = $('channels');
 let last = null, offline = true, busy = false, epoch = 0, notice = null, linkError = '', pending = {};
@@ -412,6 +416,31 @@ for (const [id, mode] of [['ploc', 'LOC'], ['prem', 'REM'], ['prwl', 'RWL']])
     () => call('/api/panel', { mode }), 'Front panel mode changed.');
 $('pause').onclick = () => { if (last) act(() => call('/api/watch', { on: !!last.paused }),
   r => r.paused ? 'Paused: the front-panel keys work. Resume when you are done.' : 'Watching the supply again.'); };
+// Only on the bench computer itself; the server refuses it from anywhere else too.
+$('serverpanel').hidden = !['127.0.0.1', 'localhost'].includes(location.hostname);
+$('stopserver').onclick = async () => {
+  if (busy || stopped) return;
+  const known = last && !offline;  // with the supply not answering, its outputs are unknown
+  const live = known ? last.channels.filter(c => liveNow(c)).map(c => c.ch) : [], job = known && last.job.running;
+  if (!known) {
+    const why = last?.paused ? 'Watching is paused' : 'The supply is not answering';
+    if (!confirm(`Stop the server? ${why}, so this page cannot tell whether any output is on.`)) return;
+  } else if (live.length || job) {
+    const what = [live.length ? `Output ${live.join(', ')} ${live.length > 1 ? 'are' : 'is'} on` : '',
+      job ? 'a ramp or sequence is running' : ''].filter(Boolean).join(' and ');
+    if (confirm(`${what}. After the server stops, the supply keeps its outputs as they are.\n\n`
+        + 'OK: turn every output off, then stop the server.\nCancel: choose again.')) {
+      epoch++;
+      try {
+        const r = await call('/api/alloff', {});
+        if (!r.off) { say(`Output ${r.still_live.join(', ')} still shows voltage; the server was not stopped.`, true); render(); return; }
+      } catch (e) { say('ALL OFF not confirmed; the server was not stopped: ' + e.message, true); render(); return; }
+    } else if (!confirm('Stop the server and leave the outputs as they are?')) return;
+  } else if (!confirm('Stop the server? This page stops working until it is started again.')) return;
+  try { await call('/api/shutdown', {}); }
+  catch (e) { if (!e.down) { say(e.message, true); render(); return; } }  // down: it stopped before answering
+  stopped = true; await refresh();
+};
 $('reset').onclick = () => ask(false, '', () => call('/api/stats/reset', {}), 'Totals reset.');
 
 // Alerts: new trip/fault/CC events raise a banner, a sound and (if allowed) a desktop notification.
@@ -586,7 +615,10 @@ function take(s, force) {
   return true;
 }
 let lastOk = 0;
+let stopped = false;  // the server was stopped from this page
+const STOPPED = 'The server is stopped. To use this page again, start it (python server.py) and reload the page.';
 async function refresh() {
+  if (stopped) { offline = true; linkError = STOPPED; render(); return; }
   const started = epoch;
   try {
     const s = await call('/api/state');
@@ -604,7 +636,7 @@ async function loop() {  // runs during actions too, so the page never shows fro
   running = true;
   try {
     await refresh();
-    if (lastOk && Date.now() - lastOk > 2500) {
+    if (lastOk && Date.now() - lastOk > 2500 && !stopped) {
       offline = true; linkError = `No update from the server for ${Math.round((Date.now() - lastOk) / 1000)} s; what you see may be out of date.`;
       render();
     }

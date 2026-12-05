@@ -5,6 +5,11 @@
 - A ramp or sequence stops when any output trips (over-voltage, over-current or a hardware fault),
   within about 0.2 s, even during a step's wait, and honours its "then all off". Its status names
   the output and the protection. A job can't start while an output is tripped.
+- Stop server, at the bottom of the page: asks first, and offers ALL OFF when an output is on. Only
+  on the computer running the server. Ctrl+C, SIGTERM, Ctrl+Break, closing the terminal (SIGHUP)
+  and closing the console window on Windows now all stop it the same clean way: a job's "then all
+  off" runs, the log and the connection are closed.
+- Fixed: Pause for front panel could wait for ever on Python 3.12, whose locks aren't fair.
 
 ## 0.1.0 (2026-12-03)
 
