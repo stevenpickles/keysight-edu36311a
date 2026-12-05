@@ -1,11 +1,12 @@
 ---
 title: "Warn when a saved limit is below an output's present setting"
-status: "backlog"
-rank: 60
+status: "review"
+rank: 40
 tags: ["gh:21", "safety", "v0.2.0"]
 blocked_by: []
+assignee: "claude"
 created_at: "2026-12-04T15:53:17Z"
-updated_at: "2026-12-04T15:53:17Z"
+updated_at: "2026-12-05T15:33:54Z"
 ---
 ## Requirements
 
@@ -16,5 +17,8 @@ updated_at: "2026-12-04T15:53:17Z"
 - The supply isn't changed automatically.
 
 ## Acceptance
-- [ ] Unit test: the limits response reports which present settings are above the new limits.
-- [ ] Browser test: saving a limit below the setting shows the message and the card warning; lowering the setting clears it.
+- [x] Unit test: the limits response reports which present settings are above the new limits.
+- [x] Browser test: saving a limit below the setting shows the message and the card warning; lowering the setting clears it.
+
+## [claude] 2026-12-05 15:33 UTC · decision
+The /api/limits response is now {limits, above} (was the limits dict). After saving, the page fills the setting field with the limit and marks it changed, so lowering it is one Apply (or a hold if live); nothing is sent automatically. The browser test's existing 5 V limit step already hit this case (the fake starts at 5.05 V), so it became the check.
