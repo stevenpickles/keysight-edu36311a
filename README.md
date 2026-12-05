@@ -125,9 +125,11 @@ This is a convenient way to watch a supply over the network, not an oscilloscope
   alerts and the energy and range totals start over when the server restarts.
 - **Energy is added up from consecutive readings.** Gaps longer than 5 s, such as a pause for the
   front panel, are left out.
-- **CSV log:** about 130 bytes a row, about 0.4 MB an hour. A log stops at 50 MB, about five days.
-  Times are local, with no time zone. Values for an output that is off can be up to 4 s older than
-  the rest of the row.
+- **CSV log:** about 145 bytes a row, about 0.45 MB an hour. A log stops at 50 MB, about four and a
+  half days. Times are local, with no time zone. Values for an output that is off can be up to 4 s
+  older than the rest of the row. Columns: `time`, then `on`, `set_v`, `set_i`, `v` and `i` for each
+  output, then `mode1` to `mode3` at the end: `CV`, `CC`, `off`, `tripped-ovp`, `tripped-ocp` or
+  `fault`. The supply reports a tripped output as on, so `on` reads 1 with a `tripped-…` mode.
 - **One program at a time.** Another program, or a second copy of the server, talking to the supply
   interrupts replies, and the page shows "not responding" for a moment.
 

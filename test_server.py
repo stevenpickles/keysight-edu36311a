@@ -1,4 +1,4 @@
-import http.client, json, re, socket, socketserver, struct, tempfile, threading, time, unittest
+import csv, http.client, json, re, socket, socketserver, struct, tempfile, threading, time, unittest
 from pathlib import Path
 from runner import Runner, Sampler, Store, ovp_for, preset_changes, preset_of
 from server import App
@@ -416,6 +416,19 @@ class Tests(unittest.TestCase):
             s.cycle()
         with self.assertRaises(OSError):
             s.view()
+
+    def test_log_mode_columns_at_the_end(self):
+        s = self.sampler()
+        s.start_log(); name = s.log_path
+        self.fake.on = [1, 1, 0]; self.fake.modes = [2, 1, None]; s.cycle(); s.cycle()
+        self.fake.modes = [None] * 3; self.fake.ctrip[0] = 1; s.cycle(); s.cycle()
+        s.stop_log()
+        with name.open(newline="") as f:
+            rows = list(csv.reader(f))
+        self.assertEqual(rows[0][:16], ["time"] + [f"{k}{c}" for c in (1, 2, 3) for k in ("on", "set_v", "set_i", "v", "i")])
+        self.assertEqual(rows[0][16:], ["mode1", "mode2", "mode3"])
+        self.assertEqual(rows[1][16:], ["CV", "CC", "off"])
+        self.assertEqual((rows[-1][1], rows[-1][16:]), ("1", ["tripped-ocp", "CV", "off"]))
 
     def test_panel(self):
         self.assertEqual(self.s.state()["panel"], "REM")

@@ -12,6 +12,8 @@
 - The alerts list shows "Output N turned on" and "Output N turned off" whenever an output changes,
   from the page, the front panel or a job. A turn-off with a delay is listed when the output actually
   stops. No banner or sound.
+- CSV log: `mode1` to `mode3` columns, at the end of each row so existing scripts keep working: CV,
+  CC, off, tripped-ovp, tripped-ocp or fault.
 
 ## 0.1.0 (2026-12-03)
 
