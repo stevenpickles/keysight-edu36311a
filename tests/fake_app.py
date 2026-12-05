@@ -29,5 +29,4 @@ threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", ctl_port), Control).se
 h = ThreadingHTTPServer(("127.0.0.1", ui_port), server.Handler)
 h.app = server.App("127.0.0.1", fake.server_address[1], Path(tempfile.mkdtemp()))
 h.app.sampler.start()
-print("ready", flush=True)
-server.run(h)
+server.run(h, ready=lambda: print("ready", flush=True))

@@ -382,8 +382,11 @@ def on_console_close(fn):
     ctypes.windll.kernel32.SetConsoleCtrlHandler(on_console_close.handler, True)
 
 
-def run(server):
-    """Serve until Ctrl+C, SIGTERM, Ctrl+Break, the console closing or Stop server, then close cleanly."""
+def run(server, ready=lambda: None):
+    """Serve until Ctrl+C, SIGTERM, Ctrl+Break, the console closing or Stop server, then close cleanly.
+
+    ready() is called once the handlers are in place: a signal before then would end the process
+    without closing it cleanly."""
     def stop(*_):
         threading.Thread(target=server.shutdown, daemon=True).start()  # not from the serving thread
     signal.signal(signal.SIGTERM, stop)
@@ -392,6 +395,7 @@ def run(server):
     if hasattr(signal, "SIGHUP"):  # the terminal closed (Linux, macOS)
         signal.signal(signal.SIGHUP, stop)
     on_console_close(server.app.close)
+    ready()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
