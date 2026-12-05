@@ -25,6 +25,8 @@
   and changes must come from `https://NAME`. The README has an nginx and systemd example. The
   server still listens on 127.0.0.1 only, and Stop server stays local.
 - The server exits with status 1 if a job's "then all off" isn't confirmed while stopping.
+- Fixed: stopping the server switched every output off if the last ramp or sequence had "then all
+  off", even one that had finished long before. Only a job still running does that now.
 
 ## 0.1.0 (2026-12-03)
 

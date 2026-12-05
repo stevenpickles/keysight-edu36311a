@@ -71,7 +71,8 @@ Ctrl+C. If an output is on, the page offers to turn everything off first. The se
 cleanly when it gets SIGTERM (a service manager), when its terminal is closed, or, on Windows, when
 its console window is closed: a ramp or sequence set to end with all outputs off does so, and the
 CSV log is closed. Outputs that are on otherwise stay on; the supply has no watchdog. If that
-final ALL OFF isn't confirmed, the server says so and exits with status 1.
+final ALL OFF isn't confirmed, the server says so and exits with status 1 (except when the
+Windows console window is closed: Windows ends the process itself).
 
 Your limits, presets and sequences are saved next to `server.py` in `limits.json`, `presets.json`
 and `sequences.json`, and CSV logs in `logs/`.
@@ -138,7 +139,9 @@ WantedBy=multi-user.target
 ```
 
 Then `sudo systemctl enable --now edu36311a`. `systemctl stop` sends SIGTERM, which stops the server
-cleanly. Everyone sees the same page: outputs turned on or off by anyone appear in the alerts list.
+cleanly. With `Restart=on-failure`, a stop whose final ALL OFF wasn't confirmed (status 1) starts
+the server again after 10 s. Everyone sees the same page: outputs turned on or off by anyone
+appear in the alerts list.
 
 ## Safety
 

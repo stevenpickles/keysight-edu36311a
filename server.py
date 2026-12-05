@@ -57,11 +57,16 @@ class App:
             if self.closed:
                 return
             self.closed = True
-            job = self.runner.job
+            job = self.runner.job  # the last job started: only one still running counts
+            running = job is not None and job["thread"].is_alive()
             self.runner.stop()  # ends a job, and applies its "then all off"
-            if job and job["end"] == "off":
+            if running and job["end"] == "off":
                 try:
-                    self.supply.all_off()  # again, in case the job thread had not finished it
+                    r = self.supply.all_off()  # again, in case the job thread had not finished it
+                    if not r.get("off"):  # sent, but an output still shows voltage or is regulating
+                        self.off_failed = True
+                        print("ALL OFF NOT CONFIRMED while stopping: output", r.get("still_live"),
+                              "still live", flush=True)
                 except Exception as e:
                     self.off_failed = True
                     print("ALL OFF NOT CONFIRMED while stopping:", e, flush=True)

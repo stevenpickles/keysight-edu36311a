@@ -745,6 +745,19 @@ class Tests(unittest.TestCase):
         app.sampler.cycle(); app.close()  # no more reading, and a second close does nothing
         self.assertEqual(len(self.fake.log), n)
 
+    def test_close_leaves_outputs_alone_after_a_finished_job(self):
+        app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name)); app.sampler.cycle()
+        app.post("/api/job/start", {"kind": "sequence", "live": True, "end": "off",
+                                    "steps": [{"ch": 2, "on": True, "wait": 0}]})
+        deadline = time.time() + 10
+        while app.runner.info["running"] and time.time() < deadline:
+            time.sleep(.05)
+        self.assertFalse(app.runner.info["running"])
+        self.fake.on[0] = 1  # switched on by hand afterwards
+        app.close()
+        self.assertEqual(self.fake.on[0], 1)
+        self.assertFalse(app.off_failed)
+
     def test_http_shutdown_only_from_this_computer(self):
         from http.server import ThreadingHTTPServer
         import server
@@ -1000,17 +1013,22 @@ class Tests(unittest.TestCase):
         from http.server import ThreadingHTTPServer
         from unittest import mock
         import server
-        for fails, status in ((False, 0), (True, 1)):
+        # all_off: confirmed, no answer at all, or sent but an output still live.
+        for case, status in (("ok", 0), ("raises", 1), ("still live", 1)):
             h = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
             h.app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name)); h.app.sampler.cycle()
             h.app.post("/api/job/start", {"kind": "sequence", "live": True, "end": "off",
                                           "steps": [{"ch": 2, "on": True, "wait": 30}]})
             time.sleep(.3)
-            off = mock.patch.object(h.app.supply, "all_off", side_effect=OSError("no answer") if fails else None,
-                                    wraps=h.app.supply.all_off)
+            if case == "ok":
+                off = mock.patch.object(h.app.supply, "all_off", wraps=h.app.supply.all_off)
+            elif case == "raises":
+                off = mock.patch.object(h.app.supply, "all_off", side_effect=OSError("no answer"))
+            else:
+                off = mock.patch.object(h.app.supply, "all_off", return_value={"off": False, "still_live": [2]})
             with off, mock.patch("signal.signal"), mock.patch("server.on_console_close"):
                 got = server.run(h, ready=lambda: threading.Thread(target=h.shutdown, daemon=True).start())
-            self.assertEqual((fails, got, h.app.off_failed), (fails, status, fails))
+            self.assertEqual((case, got, h.app.off_failed), (case, status, status == 1))
 
     def test_all_off_between_gen_check_and_write_still_wins(self):
         app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name)); app.sampler.cycle()
