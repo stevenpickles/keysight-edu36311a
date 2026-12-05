@@ -17,6 +17,8 @@
   CC, off, tripped-ovp, tripped-ocp, fault, unregulated (on but not yet regulating) or mode<number>.
 - Saving a limit below an output's present setting says so and puts the limit in the field to apply;
   the card warns until the setting is lowered. The supply isn't changed automatically.
+- Resume watching locks the front panel again if every key was locked before the pause. While paused
+  with an output on, a reminder (banner and beep) every 5 minutes.
 
 ## 0.1.0 (2026-12-03)
 

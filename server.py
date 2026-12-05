@@ -43,6 +43,7 @@ class App:
         self.runner = Runner(self.supply)
         self.runner.status = lambda: self.sampler.latest["status"]
         self.closing, self.closed = threading.Lock(), False
+        self.panel_before = None  # front panel mode before a pause; Resume restores a lock (RWL)
 
     def close(self):
         """Stop cleanly: end a job (applying its "then all off"), stop reading, close the log and connection.
@@ -80,11 +81,20 @@ class App:
         """Pause or resume reading the supply. Pausing first returns its keys to the front panel."""
         on = r.get("on")
         if on is True:
-            return self.fresh(self.sampler.resume())
+            before, self.panel_before = self.panel_before, None
+            result = self.sampler.resume()
+            if before == "RWL":  # every key was locked before; REM and LOC are left as they are
+                try:
+                    result.update(self.supply.set_panel("RWL"))
+                except (Refused, OSError) as e:
+                    result["warning"] = f"Watching again, but the front panel was not locked again: {e}"
+            return self.fresh(result)
         if on is not False:
             raise Refused("on must be true or false")
         if self.runner.info["running"]:
             raise Refused("Stop the ramp or sequence first: it needs readings from the supply")
+        if self.sampler.paused_at is None:
+            self.panel_before = self.supply._locked(lambda: self.supply._query("SYST:COMM:RLST?"))
         self.supply.set_panel("LOC")
         return self.fresh(self.sampler.pause())
 

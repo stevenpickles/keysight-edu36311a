@@ -1,11 +1,12 @@
 ---
 title: "Pause: restore a locked front panel, remind while outputs are on"
-status: "backlog"
-rank: 80
+status: "review"
+rank: 50
 tags: ["gh:23", "safety", "v0.2.0"]
 blocked_by: []
+assignee: "claude"
 created_at: "2026-12-04T15:53:22Z"
-updated_at: "2026-12-04T15:53:22Z"
+updated_at: "2026-12-05T15:37:53Z"
 ---
 ## Requirements
 
@@ -18,5 +19,8 @@ Follow-ups to the Pause for front panel button (#7):
 - Every viewer sees who paused and since when; the message line already shows since when.
 
 ## Acceptance
-- [ ] Unit test: pause from RWL, then resume, leaves RWL; pause from REM, then resume, leaves LOC.
-- [ ] Browser test with a short reminder interval: the reminder appears while paused with an output on.
+- [x] Unit test: pause from RWL, then resume, leaves RWL; pause from REM, then resume, leaves LOC.
+- [x] Browser test with a short reminder interval: the reminder appears while paused with an output on.
+
+## [claude] 2026-12-05 15:37 UTC · decision
+"Who paused" is left out: there is no sign-in, and behind the proxy (#18) every visitor arrives from 127.0.0.1, so the server can't tell people apart. Every viewer sees since when. The reminder timer starts when a page first sees the pause (client clock), so a viewer who opens the page mid-pause is reminded 5 minutes later. It uses the outputs' state when paused, since nothing is read during a pause.
