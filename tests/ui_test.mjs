@@ -222,6 +222,10 @@ try {
   check('turn off acts on mouse down', await until(async () => (await text(`${card(1)} .status`)).includes('Off'), 3000), await text(`${card(1)} .status`));
   await release(`${card(1)} [data-b=toggle]`); await sleep(500);
   check('letting go after turning off does nothing more', (await text(`${card(1)} .status`)).includes('Off'), await text(`${card(1)} .status`));
+  const items = async () => ev('[...document.querySelectorAll("#events li")].map(li => li.lastChild.textContent)');
+  check('alerts list shows output 1 turned on and off', await until(async () => {
+    const l = await items(); return l[0] === 'Output 1 turned off' && l.includes('Output 1 turned on'); }), JSON.stringify((await items()).slice(0, 4)));
+  check('on/off entries raise no banner', !/turned/.test(await text('#alerttext')), await text('#alerttext'));
 
   // A preset called "constructor" is new, not a replacement.
   const d0 = dialogs.length;

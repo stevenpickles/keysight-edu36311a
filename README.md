@@ -25,7 +25,8 @@ library: nothing to install besides Python.
   charts of the last 30 minutes with a table view; CSV logging.
 - **Alerts:** banner, sound and optional desktop notification for a protection trip, a hardware
   fault, or an output that stays at its current limit for a second. Errors in the supply's own error
-  queue are listed too.
+  queue are listed too, and so is every output turning on or off, whoever switched it (this page, the
+  front panel or a sequence), without a banner or sound.
 - **Automation:** presets, ramps (voltage or current over time) and timed sequences, saved by name.
 - **Supply settings:** tracking (outputs 2 and 3 follow each other), beeper, front panel mode (local,
   remote, or every key locked), and a one-time check if the supply is set to power up in a saved

@@ -23,6 +23,11 @@ def live_on(c):
     return c["on"] and not (c["ovp_trip"] or c["ocp_trip"])
 
 
+def energized(c):
+    """Delivering power: on, or still regulating during a turn-off delay (OUTP? already reads off)."""
+    return (c["on"] or c["mode"] in (1, 2)) and not (c["ovp_trip"] or c["ocp_trip"])
+
+
 def new_stats():
     return [{"ah": 0.0, "wh": 0.0, "v": None, "i": None, "w": None} for _ in range(3)]
 
@@ -136,11 +141,13 @@ class Sampler(threading.Thread):
         if volts is not None:
             self.publish("v", volts)
 
-    def _event(self, t, ch, kind, text):
+    def _event(self, t, ch, kind, text, limit=True):
         # CC/CV can flap; one event per output and kind every 5 s. Trips and supply errors always count.
-        if kind not in ("trip", "supply") and t - self.event_last.get((ch, kind), 0) < 5:
-            return
-        self.event_last[(ch, kind)] = t
+        # Unlimited events (on/off) neither wait for nor reset the limit, so "back in CV" isn't hidden.
+        if limit and kind not in ("trip", "supply"):
+            if t - self.event_last.get((ch, kind), 0) < 5:
+                return
+            self.event_last[(ch, kind)] = t
         self.event_id += 1
         self.events.append({"id": self.event_id, "t": round(t, 2), "ch": ch, "kind": kind, "text": text})
 
@@ -153,6 +160,13 @@ class Sampler(threading.Thread):
             for k, name in (("ovp_trip", "over-voltage"), ("ocp_trip", "over-current")):
                 if c[k] and not p[k]:
                     self._event(t, ch, "trip", f"Output {ch} tripped: {name} protection")
+            # Turned on or off, by anyone: this page, another viewer, the front panel or a job. Not for a
+            # trip or a hardware fault, which have their own events, nor for clearing one. Every change
+            # counts (a quick on-off-on must not leave the list showing the wrong state); a job only adds
+            # entries for the steps that switch an output.
+            calm = not any(x[k] for x in (p, c) for k in ("ovp_trip", "ocp_trip")) and 3 not in (p["mode"], c["mode"])
+            if calm and energized(c) != energized(p):
+                self._event(t, ch, "info", f"Output {ch} turned {'on' if energized(c) else 'off'}", limit=False)
             live, was = live_on(c), live_on(p)
             if was and not live:
                 self.watch_until[ch] = time.monotonic() + 5  # measure it while it discharges

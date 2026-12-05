@@ -1,11 +1,12 @@
 ---
 title: "Alerts list: output turned on/off"
-status: "backlog"
-rank: 70
+status: "review"
+rank: 20
 tags: ["enhancement", "gh:22", "v0.2.0"]
 blocked_by: []
+assignee: "claude"
 created_at: "2026-12-04T15:53:19Z"
-updated_at: "2026-12-04T15:53:19Z"
+updated_at: "2026-12-05T15:26:51Z"
 ---
 ## Requirements
 
@@ -16,5 +17,8 @@ Add "Output N turned on" and "Output N turned off" to the alerts list, so anyone
 - A turn-off with a delay is reported when the output actually drops, not when the command is sent.
 
 ## Acceptance
-- [ ] Unit test: on and off events appear once per change; none for a trip (a trip has its own event).
-- [ ] Browser test: turning output 1 on and off adds two list entries, with no banner.
+- [x] Unit test: on and off events appear once per change; none for a trip (a trip has its own event).
+- [x] Browser test: turning output 1 on and off adds two list entries, with no banner.
+
+## [claude] 2026-12-05 15:26 UTC · decision
+On/off entries aren't held to the 5 s limit: with it, a quick on-off-on would leave the list showing the wrong state. Jobs add entries only for steps that switch an output, so they don't flood it. Built on feature/22/on-off-alerts, stacked on #13.
