@@ -28,7 +28,7 @@ workflow for coding agents. Story changes are committed with the work they descr
 
 1. Branch from `dev`: `git switch -c release/0.1.0 dev`.
 2. On that branch only release work: set the version in `server.py` (`VERSION`), date the
-   `CHANGELOG.md` entry, and fix anything the release testing finds.
+   `CHANGELOG.md` entry (`## 0.1.0 (2026-12-03)`), and fix anything the release testing finds.
 3. Open a pull request from `release/0.1.0` into `main` and merge it.
 4. Tag the merge on `main` and push the tag:
    `git switch main && git pull && git tag -a v0.1.0 -m "v0.1.0" && git push origin v0.1.0`.
@@ -36,7 +36,8 @@ workflow for coding agents. Story changes are committed with the work they descr
    `git switch dev && git merge main && git push`.
 6. Pushing the tag runs the `release` workflow (`.github/workflows/release.yml`). It publishes a
    GitHub Release named after the tag, with that version's `CHANGELOG.md` entry as its notes, and
-   fails if the entry is missing. Check it under Releases. For a tag that has no Release yet:
+   fails if the entry is missing or undated, or `VERSION` doesn't match the tag.
+   Check it under Releases. For a tag that has no Release yet:
    `gh workflow run release -f tag=v0.1.0`.
 
 ## Tests

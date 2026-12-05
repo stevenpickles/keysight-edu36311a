@@ -637,11 +637,11 @@ function take(s, force) {
   remind();
   return true;
 }
-// Paused with an output on: nothing is watching for trips or logging, so remind every 5 minutes
-// (banner and beep). Never resumes by itself: that would interrupt keypad entry.
+// While paused nothing is watching for trips or logging, so remind every 5 minutes (banner and
+// beep), even with every output off: one may have been switched on at the front panel since.
+// Never resumes by itself: that would interrupt keypad entry.
 let remindMs = 5 * 60e3, remindAt = null;
 function remind() {
-  // Whenever paused: an output may have been switched on at the front panel since.
   if (!last.paused) { remindAt = null; return; }
   const on = last.channels.filter(liveNow).map(c => c.ch);
   remindAt ??= Date.now() + remindMs;
