@@ -1,7 +1,8 @@
 # EDU36311A web UI
 
 Local web page for a Keysight EDU36311A triple-output supply, over SCPI on port 5025.
-Python standard library only; served on 127.0.0.1 so only this PC can use it.
+Python standard library only; served on 127.0.0.1. Other computers reach it only through a reverse
+proxy on the same machine (nginx with HTTPS) and `--allow-host`; see README "Running on a bench computer".
 
 Run: `python server.py --ip <supply address> [--port 8311]`, then open http://127.0.0.1:8311/. See README.md.
 Tests: `python -m unittest` (simulated supply) and `node tests/ui_test.mjs` (browser, needs Edge).
@@ -47,7 +48,9 @@ can also set the supply's own OVP just above the voltage limit (5% or 0.2 V, rou
 - If this PC or server stops mid-ramp or mid-sequence, outputs stay at their last values.
 - Alerts are only raised while the page is open (events are kept on the server, last 200).
 - My limits are software-only; only the OVP is enforced by the supply.
-- Out of scope: remote access, users, raw SCPI console, calibration, firmware.
+- Remote access is through a reverse proxy only: no sign-in, anyone who reaches the page controls the
+  supply, Stop server stays local-only.
+- Out of scope: users and sign-in, raw SCPI console, calibration, firmware.
 
 ## History
 Planned 2026-12-02, reviewed by Fable (verdict: build with changes; all changes adopted). The review's
