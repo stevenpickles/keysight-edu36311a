@@ -27,6 +27,8 @@
 - The server exits with status 1 if a job's "then all off" isn't confirmed while stopping.
 - Fixed: stopping the server switched every output off if the last ramp or sequence had "then all
   off", even one that had finished long before. Only a job still running does that now.
+- Fixed: during a ramp the charts, the CSV log and the charge, energy and range totals got no
+  readings at all: every reading overlapped one of the ramp's steps and was dropped. (Since 0.1.0.)
 
 ## 0.1.0 (2026-12-03)
 

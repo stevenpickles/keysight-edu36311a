@@ -531,6 +531,36 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(s.since(0)), rows + 1)
         self.assertEqual(s.view()["stats"][0]["v"], [5.05, 5.05])
 
+    def test_ramp_step_mid_pair_still_counts_but_other_writes_do_not(self):
+        self.fake.on[0] = 1
+        s = self.sampler(); s.cycle()
+        for gradual, added, volts in ((True, 1, 4.0), (False, 0, 3.0)):
+            rows = len(s.since(0))
+            entered, release = threading.Event(), threading.Event()
+            self.fake.gate = ("MEAS:CURR? (@1:3)", entered, release)
+            poll = threading.Thread(target=s.cycle); poll.start(); entered.wait(2)
+            w = threading.Thread(target=lambda: self.s.apply({1: {"v": volts}}, True, gradual=gradual))
+            w.start(); time.sleep(.1)
+            self.fake.gate = None; release.set(); poll.join(5); w.join(5)
+            self.assertEqual(self.fake.v[0], volts)  # the write happened inside the pair
+            self.assertEqual((gradual, len(s.since(0))), (gradual, rows + added))
+
+    def test_ramp_steps_do_not_count_as_writes(self):
+        # Steps every 0.5 s against a reading every 1.2 s: counted, they dropped every pair of a ramp.
+        self.fake.on[0] = 1
+        s = self.sampler(); s.cycle()
+        rows = len(s.since(0))
+        r = Runner(self.s)
+        r.start({"kind": "ramp", "ch": 1, "key": "v", "to": 2.0, "seconds": 2, "live": True})
+        writes = self.s.writes  # after start's own check (a dry run, counted once)
+        deadline = time.time() + 10
+        while r.info["running"] and time.time() < deadline:
+            s.cycle()
+        self.assertIn("finished", r.info["text"])
+        self.assertAlmostEqual(self.fake.v[0], 2.0)
+        self.assertEqual(self.s.writes, writes)
+        self.assertGreater(len(s.since(0)), rows)
+
     def test_stale_measurements_show_not_responding(self):
         s = self.sampler(); s.cycle(); s.view()
         s.latest["v"] = {**s.latest["v"], "t": time.time() - 30}

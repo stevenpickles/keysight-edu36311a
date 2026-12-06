@@ -528,7 +528,9 @@ class Runner:
                 check()
                 frac = min(1.0, (time.monotonic() - t0) / seconds)
                 value = begin + (to - begin) * frac
-                self.supply.apply({ch: {key: round(value, 4)}}, live, check)
+                # gradual: a step every 0.5 s would otherwise drop every reading of the ramp from the
+                # chart, the log and the totals (Sampler._pair discards pairs taken across a write).
+                self.supply.apply({ch: {key: round(value, 4)}}, live, check, gradual=True)
                 self.info = {"running": True, "end": job["end"],
                              "text": f"ramp output {ch}: {value:.3f} {SETTINGS[key][3]} ({frac:.0%})"}
                 if frac >= 1:
