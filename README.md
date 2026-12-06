@@ -193,7 +193,8 @@ This is a convenient way to watch a supply over the network, not an oscilloscope
   4 s. The supply takes about 0.25 s to measure voltage and 0.45 s to measure current, so this is
   close to the most it can do.
 - **Voltage and current are read 0.3 to 0.5 s apart,** so watts are approximate on a changing load.
-  A pair interrupted by a change from this page or by an output switching is dropped. A change made
+  A pair interrupted by a change from this page or by an output switching is dropped. A ramp's own
+  steps don't drop pairs, so a fast ramp can pair V and I from neighbouring steps. A change made
   elsewhere, such as at the load, can leave one mismatched pair: in testing, 3.301 V with 0.526 A as
   a load stepped past a 0.5 A limit.
 - **Switch-on surges and pulses shorter than about a second are missed or averaged.** Use an

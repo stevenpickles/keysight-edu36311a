@@ -316,10 +316,11 @@ class Supply:
         finally:
             self.lock.release()
 
-    def _write_op(self, fn, extra=None, slow=True):
+    def _write_op(self, fn, extra=None, slow=True, gradual=False):
         """Run a write; refuse it if all-off was requested after it began.
 
-        `extra` is a further check (a job's own stop flag).
+        `extra` is a further check (a job's own stop flag). `gradual`: one small step of a ramp, which
+        doesn't count in `writes`, so readings taken across it still pair up (see Sampler._pair).
         """
         gen = self.current_gen()
 
@@ -337,7 +338,8 @@ class Supply:
                 with self.gen_lock:
                     self.foreign += found
             check()
-            self.writes += 1
+            if not gradual:
+                self.writes += 1
             self.seq += 1
             self._snapped = False
             try:
@@ -476,8 +478,10 @@ class Supply:
                 raise Refused(f"Output {c} is on; confirm the live change")
         return now, touched
 
-    def apply(self, changes, live=False, extra=None, dry=False):
-        """Set values on one or more outputs: all are validated before any is written."""
+    def apply(self, changes, live=False, extra=None, dry=False, gradual=False):
+        """Set values on one or more outputs: all are validated before any is written.
+
+        gradual=True only for a ramp's steps (see _write_op)."""
         changes = {channel(c): clean(w) for c, w in changes.items()}
 
         def run(check):
@@ -504,7 +508,7 @@ class Supply:
                     if abs(got[x - 1] - float(want[k])) > tol:
                         raise Refused(f"Output {x} reads back {got[x - 1]:g}, not {want[k]:g}")
             return {"ok": True}
-        return self._write_op(run, extra)
+        return self._write_op(run, extra, gradual=gradual)
 
     def set_output(self, ch, on, extra=None):
         channel(ch)
