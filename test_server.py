@@ -468,9 +468,22 @@ class Tests(unittest.TestCase):
         app.set_limits({"ch": 1, "v": 5.1, "i": None, "ovp": True})
         self.assertEqual(app.supply.limits.data["1"]["v"], 5.1)
         self.assertAlmostEqual(self.fake.ovp[0], 5.36)
-        with self.assertRaisesRegex(Refused, "OVP|over-voltage"):
-            app.set_limits({"ch": 1, "v": 3.0, "i": None, "ovp": True})  # 5.05 V set is above 3.2 V
+        # An over-voltage limit just above 3 V (3.2 V) would be below the 5.05 V setting: the limit is
+        # saved and reported, the over-voltage limit is left alone, and it isn't an error.
+        r = app.set_limits({"ch": 1, "v": 3.0, "i": None, "ovp": True})
         self.assertEqual(app.supply.limits.data["1"]["v"], 3.0)
+        self.assertEqual(r["above"], [{"ch": 1, "k": "v", "set": 5.05, "cap": 3.0}])
+        self.assertRegex(r["ovp_skipped"], "3.2 V would be below the present 5.05 V")
+        self.assertAlmostEqual(self.fake.ovp[0], 5.36)
+        # Just below the setting, but its over-voltage limit (5.25 V) is not: that one is still set.
+        r = app.set_limits({"ch": 1, "v": 5.0, "i": None, "ovp": True})
+        self.assertNotIn("ovp_skipped", r)
+        self.assertAlmostEqual(self.fake.ovp[0], 5.25)
+        # Other refusals are still errors: an output that is on needs live.
+        self.fake.on[0] = 1
+        with self.assertRaisesRegex(Refused, "over-voltage limit not set"):
+            app.set_limits({"ch": 1, "v": 5.1, "i": None, "ovp": True})
+        self.fake.on[0] = 0
 
     def test_limit_below_setting_is_saved_and_reported(self):
         app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name))

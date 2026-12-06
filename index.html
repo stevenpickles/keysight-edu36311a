@@ -330,12 +330,14 @@ async function saveCaps(ch, el) {
   const c = read(el, 'cap', true);
   if (!c) return;
   const ovp = el.querySelector('[data-capovp]').checked && c.v !== null && c.v !== undefined;
-  if (ovp && isLive(ch) && !confirm(`Output ${ch} is on. Change its over-voltage limit now?`)) return;
+  // An over-voltage limit just above the new limit would be below the present setting: the server
+  // leaves it alone (the supply would refuse it), so there is nothing to confirm. Same rule as ovp_for.
+  const below = ovp && c.v + Math.max(0.2, c.v * 0.05) < last.channels[ch - 1].set_v - 1e-9;
+  if (ovp && !below && isLive(ch) && !confirm(`Output ${ch} is on. Change its over-voltage limit now?`)) return;
   let fill = [];
-  const saved = ovp ? `Limits saved; over-voltage limit for output ${ch} set just above.` : `Limits for output ${ch} saved.`;
   if (await act(() => call('/api/limits', { ch, ...c, ovp, live: ovp && isLive(ch) }), r => {
     const above = r.above || [];
-    if (!above.length) return saved;
+    if (!above.length) return ovp ? `Limits saved; over-voltage limit for output ${ch} set just above.` : `Limits for output ${ch} saved.`;
     // Allowed (a limit restricts later changes), but say so plainly. The supply isn't changed.
     // A value already typed at or below the limit is kept; otherwise the field gets the limit,
     // rounded down so Apply doesn't refuse it.
@@ -345,7 +347,8 @@ async function saveCaps(ch, el) {
     const what = above.map(a => `${a.set} ${F[a.k][1]}, above the ${a.cap} ${F[a.k][1]} limit`).join(', and ');
     return `Output ${ch} is set to ${what} you just saved. Lower it? `
       + (fill.length ? 'The field now holds the limit: ' : 'What you typed is within it: ')
-      + (isLive(ch) ? 'press and hold “Hold to apply live”.' : 'press Apply.');
+      + (isLive(ch) ? 'press and hold “Hold to apply live”.' : 'press Apply.')
+      + (r.ovp_skipped ? ` ${r.ovp_skipped}. Once the voltage is lowered, save limits again to set it.` : '');
   })) {
     el.querySelectorAll('[data-cap]').forEach(clean);
     for (const a of fill) { const inp = el.querySelector(`[data-set=${a.k}]`);
