@@ -484,6 +484,14 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "over-voltage limit not set"):
             app.set_limits({"ch": 1, "v": 5.1, "i": None, "ovp": True})
         self.fake.on[0] = 0
+        # The page skipped its confirm (it expected a skip) but the server would set it: the range
+        # floor (1.5 V) is above the 1 V setting. Without live it is refused, not changed unconfirmed.
+        self.fake.on[1], self.fake.v[1] = 1, 1.0
+        before = self.fake.ovp[1]
+        with self.assertRaisesRegex(Refused, "over-voltage limit not set"):
+            app.set_limits({"ch": 2, "v": 0.5, "i": None, "ovp": True, "live": False})
+        self.assertEqual(self.fake.ovp[1], before)
+        self.fake.on[1] = 0
 
     def test_limit_below_setting_is_saved_and_reported(self):
         app = App("127.0.0.1", self.fake.server_address[1], Path(self.dir.name))
