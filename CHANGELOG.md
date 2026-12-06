@@ -16,7 +16,9 @@
 - CSV log: `mode1` to `mode3` columns, at the end of each row so existing scripts keep working: CV,
   CC, off, tripped-ovp, tripped-ocp, fault, unregulated (on but not yet regulating) or mode<number>.
 - Saving a limit below an output's present setting says so and puts the limit in the field to apply;
-  the card warns until the setting is lowered. The supply isn't changed automatically.
+  the card warns until the setting is lowered. The supply isn't changed automatically. If the
+  over-voltage limit to go with it would be below the setting too, it is left as it was (the page says
+  so) instead of the save ending in an error.
 - Resume watching locks the front panel again if every key was locked before the pause. While paused
   a reminder (banner and beep) every 5 minutes.
 - The page opens in the default browser when the server starts; `--no-browser` turns that off. Not on

@@ -127,6 +127,18 @@ try {
   await until(async () => /read back/.test(await msg()) && !(await ev('busy')));
   await type('#v1', '5.2'); await click(`${card(1)} [data-b=apply]`);
   check('limit refuses 5.2 V', /above your 5 V limit/.test(await until(async () => /limit/.test(await msg()) && msg())), await msg());
+  // A limit so far below the 5 V setting that its over-voltage limit (3.2 V) would be below it too:
+  // saved and reported as usual, and the over-voltage limit is left as it was.
+  await until(async () => !(await ev('busy')));
+  await type('#capv1', '3'); await click(`${card(1)} [data-b=caps]`);
+  const low = await until(async () => /3 V limit you just saved/.test(await msg()) && msg());
+  check('far-below limit is reported, not an error', /over-voltage limit wasn't changed, as 3\.2 V would be below the present 5 V/.test(low)
+    && !(await ev('notice?.bad')), low);
+  check('far-below limit fills the voltage field', (await ev('document.getElementById("v1").value')) === '3.000');
+  check('over-voltage limit unchanged', (await text(`${card(1)} [data-f=ovp]`)) === '5.25 V', await text(`${card(1)} [data-f=ovp]`));
+  await until(async () => !(await ev('busy')));
+  await type('#capv1', '5'); await click(`${card(1)} [data-b=caps]`);
+  await until(async () => /Limits saved/.test(await msg()) && !(await ev('busy')));
 
   // Output on: watts, mode badge, CC alert, totals.
   await type('#v1', '4'); await click(`${card(1)} [data-b=apply]`); await until(async () => /read back/.test(await msg()));

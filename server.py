@@ -132,22 +132,30 @@ class App:
         ch = channel(r.get("ch"))
         data = self.supply.limits.set(ch, r.get("v"), r.get("i"))
         cap = data[str(ch)]
+        now = None
         try:
             now = self.supply._locked(self.supply._read_status)["channels"][ch - 1]
             above = [{"ch": ch, "k": k, "set": now[f"set_{k}"], "cap": cap[k]} for k in ("v", "i")
                      if cap[k] is not None and now[f"set_{k}"] > cap[k] + 1e-9]
         except (OSError, ValueError):  # no answer, or a garbled one: the limit is saved all the same
             above = None  # unknown; the card shows it once the supply answers
+        result = {"limits": data, "above": above}
         if r.get("ovp") is True and r.get("v") is not None:
             if self.supply.ranges is None:
                 raise Refused("Limit saved, but the supply has not been read yet; OVP not set")
             lo, hi = (self.supply.ranges["ovp"][k][ch - 1] for k in (0, 1))
             ovp = ovp_for(data[str(ch)]["v"], lo, hi)
+            if now is not None and ovp < now["set_v"] - 1e-9:
+                # The supply refuses an over-voltage limit below the voltage setting. Not an error:
+                # the limit is saved, and the page asks for the setting to be lowered first.
+                result["ovp_skipped"] = (f"The over-voltage limit wasn't changed, as {ovp:g} V would be below "
+                                         f"the present {now['set_v']:g} V setting")
+                return result
             try:
                 self.supply.apply({ch: {"ovp": ovp}}, r.get("live", False))
             except Refused as e:
                 raise Refused(f"Limit saved, but over-voltage limit not set: {e}")
-        return {"limits": data, "above": above}
+        return result
 
     def post(self, path, r):
         s, p = self.supply, path.removeprefix("/api/")
